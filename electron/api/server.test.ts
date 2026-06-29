@@ -18,6 +18,18 @@ async function startTestServer(
 			exportRecording: vi.fn(async (request) => ({
 				outputPath: request.outputPath ?? "/tmp/export.mp4",
 			})),
+			listProfiles: vi.fn(async () => ({ profiles: [] })),
+			createProfile: vi.fn(async (profile) => ({
+				profile: {
+					...profile,
+					id: profile.id ?? "daily-demo",
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			})),
+			getProfile: vi.fn(async () => null),
+			deleteProfile: vi.fn(async () => ({ deleted: true })),
+			applyProfile: vi.fn(async () => null),
 			getEditorZooms: vi.fn(async () => ({ zooms: [] })),
 			setEditorZooms: vi.fn(async (zooms) => ({ zooms })),
 			addEditorZoom: vi.fn(async (zoom) => ({ zoom })),
@@ -172,6 +184,120 @@ describe("createRecordlyApiServer", () => {
 		expect(await readJson(exportResponse)).toMatchObject({
 			job: { kind: "export", status: "queued" },
 		});
+	});
+
+	it("serves profile schema and creates, lists, and applies profiles", async () => {
+		const profile = {
+			id: "daily-demo",
+			name: "Daily demo",
+			config: {
+				recording: { microphoneEnabled: true, countdownDelay: 0 },
+				export: { encodingMode: "balanced", quality: "good", fps: 60 },
+			},
+			createdAt: "2026-01-01T00:00:00.000Z",
+			updatedAt: "2026-01-01T00:00:00.000Z",
+		};
+		const listProfiles = vi.fn(async () => ({ profiles: [profile] }));
+		const createProfile = vi.fn(async (request) => ({ profile: { ...profile, ...request } }));
+		const applyProfile = vi.fn(async (id) => ({ profile, applied: profile.config, id }));
+		const server = await startTestServer({
+			listProfiles,
+			createProfile,
+			getProfile: vi.fn(async () => profile),
+			applyProfile,
+		});
+
+		const schemaResponse = await fetch(`${server.url}/v1/profiles/schema`, {
+			headers: { authorization: "Bearer test-token" },
+		});
+		expect(schemaResponse.status).toBe(200);
+		expect(await readJson(schemaResponse)).toMatchObject({
+			schemaVersion: 1,
+			schema: {
+				title: "Recordly API profile",
+				properties: {
+					config: {
+						properties: {
+							export: {
+								properties: {
+									fps: { enum: [24, 30, 60] },
+								},
+							},
+						},
+					},
+				},
+			},
+		});
+
+		const createResponse = await fetch(`${server.url}/v1/profiles`, {
+			method: "POST",
+			headers: {
+				authorization: "Bearer test-token",
+				"content-type": "application/json",
+			},
+			body: JSON.stringify({
+				id: "daily-demo",
+				name: "Daily demo",
+				config: {
+					recording: { microphoneEnabled: true, countdownDelay: 0 },
+					export: { encodingMode: "balanced", quality: "good", fps: 60 },
+				},
+			}),
+		});
+		expect(createResponse.status).toBe(201);
+		expect(createProfile).toHaveBeenCalledWith({
+			id: "daily-demo",
+			name: "Daily demo",
+			config: {
+				recording: { microphoneEnabled: true, countdownDelay: 0 },
+				export: { encodingMode: "balanced", quality: "good", fps: 60 },
+			},
+		});
+
+		const listResponse = await fetch(`${server.url}/v1/profiles`, {
+			headers: { authorization: "Bearer test-token" },
+		});
+		expect(listResponse.status).toBe(200);
+		expect(await readJson(listResponse)).toMatchObject({ profiles: [profile] });
+		expect(listProfiles).toHaveBeenCalled();
+
+		const applyResponse = await fetch(`${server.url}/v1/profiles/daily-demo/apply`, {
+			method: "POST",
+			headers: { authorization: "Bearer test-token" },
+		});
+		expect(applyResponse.status).toBe(200);
+		expect(applyProfile).toHaveBeenCalledWith("daily-demo");
+		expect(await readJson(applyResponse)).toMatchObject({
+			profile: { id: "daily-demo" },
+			applied: {
+				recording: { microphoneEnabled: true, countdownDelay: 0 },
+			},
+		});
+	});
+
+	it("returns not found for missing profiles", async () => {
+		const server = await startTestServer({
+			getProfile: vi.fn(async () => null),
+			applyProfile: vi.fn(async () => null),
+			deleteProfile: vi.fn(async () => ({ deleted: false })),
+		});
+
+		const getResponse = await fetch(`${server.url}/v1/profiles/missing`, {
+			headers: { authorization: "Bearer test-token" },
+		});
+		expect(getResponse.status).toBe(404);
+
+		const applyResponse = await fetch(`${server.url}/v1/profiles/missing/apply`, {
+			method: "POST",
+			headers: { authorization: "Bearer test-token" },
+		});
+		expect(applyResponse.status).toBe(404);
+
+		const deleteResponse = await fetch(`${server.url}/v1/profiles/missing`, {
+			method: "DELETE",
+			headers: { authorization: "Bearer test-token" },
+		});
+		expect(deleteResponse.status).toBe(404);
 	});
 
 	it("serves and mutates editor zooms", async () => {

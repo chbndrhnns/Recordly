@@ -169,6 +169,84 @@ describe("createRecordlyApiHandlers", () => {
 		});
 	});
 
+	it("creates, lists, gets, deletes, and applies API config profiles", async () => {
+		const exportRecording = vi.fn(async () => ({ outputPath: "/tmp/export.mp4" }));
+		const deps = createDeps({ exportRecording });
+		const handlers = createRecordlyApiHandlers(deps);
+
+		await expect(
+			handlers.createProfile({
+				id: "daily-demo",
+				name: "Daily demo",
+				config: {
+					source: { displayId: "101", type: "screen" },
+					recording: {
+						microphoneEnabled: true,
+						systemAudioEnabled: false,
+						countdownDelay: 0,
+					},
+					export: {
+						encodingMode: "balanced",
+						quality: "good",
+						fps: 60,
+					},
+				},
+			}),
+		).resolves.toMatchObject({
+			profile: {
+				id: "daily-demo",
+				name: "Daily demo",
+				config: {
+					recording: { microphoneEnabled: true },
+					export: { fps: 60 },
+				},
+			},
+		});
+
+		expect(await handlers.listProfiles()).toMatchObject({
+			profiles: [{ id: "daily-demo", name: "Daily demo" }],
+		});
+		expect(await handlers.getProfile("daily-demo")).toMatchObject({
+			profile: { id: "daily-demo" },
+		});
+
+		await expect(handlers.applyProfile("daily-demo")).resolves.toMatchObject({
+			profile: { id: "daily-demo" },
+			applied: {
+				source: { id: "screen:1:0" },
+				recording: { microphoneEnabled: true, countdownDelay: 0 },
+				export: { fps: 60 },
+			},
+		});
+
+		expect(deps.selectSource).toHaveBeenCalledWith({
+			id: "screen:1:0",
+			name: "Screen 1",
+			display_id: "101",
+			sourceType: "screen",
+		});
+		expect(deps.saveRecordingPreferences).toHaveBeenCalledWith({
+			microphoneEnabled: true,
+			systemAudioEnabled: false,
+		});
+		expect(deps.setCountdownDelay).toHaveBeenCalledWith(0);
+
+		await handlers.exportRecording({
+			inputPath: "/tmp/input.mp4",
+			outputPath: "/tmp/export.mp4",
+		});
+		expect(exportRecording).toHaveBeenCalledWith({
+			inputPath: "/tmp/input.mp4",
+			outputPath: "/tmp/export.mp4",
+			encodingMode: "balanced",
+			quality: "good",
+			fps: 60,
+		});
+
+		expect(await handlers.deleteProfile("daily-demo")).toEqual({ deleted: true });
+		expect(await handlers.getProfile("daily-demo")).toBeNull();
+	});
+
 	it("dispatches editor zoom and caption commands to the renderer", async () => {
 		const dispatchEditorCommand = vi.fn(async (payload) => ({ success: true, payload }));
 		const handlers = createRecordlyApiHandlers(createDeps({ dispatchEditorCommand }));

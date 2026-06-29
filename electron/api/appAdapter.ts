@@ -13,6 +13,8 @@ import type {
 	ApiZoomRegionPatch,
 	ApiZoomSettings,
 } from "./editorState";
+import type { ApiProfile, ApiProfileCreateRequest } from "./profiles";
+import { deriveApiProfileId } from "./profiles";
 
 type ApiDesktopSource = Record<string, unknown> & {
 	id?: string;
@@ -75,6 +77,7 @@ export function getSmokeExportQueryForApiRequest(
 
 export function createRecordlyApiHandlers(deps: RecordlyApiAdapterDependencies) {
 	let currentConfig: ApiConfig = {};
+	const profiles = new Map<string, ApiProfile>();
 
 	async function applySourceConfig(sourceConfig: NonNullable<ApiConfig["source"]>) {
 		const sources = await deps.listSources();
@@ -140,6 +143,59 @@ export function createRecordlyApiHandlers(deps: RecordlyApiAdapterDependencies) 
 		return Object.keys(merged).length > 0 ? merged : undefined;
 	}
 
+	function cloneConfig(config: ApiConfig): ApiConfig {
+		return {
+			...(config.source ? { source: { ...config.source } } : {}),
+			...(config.recording ? { recording: { ...config.recording } } : {}),
+			...(config.export ? { export: { ...config.export } } : {}),
+		};
+	}
+
+	function cloneProfile(profile: ApiProfile): ApiProfile {
+		return {
+			...profile,
+			config: cloneConfig(profile.config),
+		};
+	}
+
+	async function setConfig(config: ApiConfig) {
+		const applied: ApiConfig = {};
+
+		if (config.source) {
+			applied.source = await applySourceConfig(config.source);
+		}
+
+		if (config.recording) {
+			const prefs: RecordingPreferences = {};
+			if (config.recording.microphoneEnabled !== undefined) {
+				prefs.microphoneEnabled = config.recording.microphoneEnabled;
+			}
+			if (config.recording.microphoneDeviceId !== undefined) {
+				prefs.microphoneDeviceId = config.recording.microphoneDeviceId;
+			}
+			if (config.recording.systemAudioEnabled !== undefined) {
+				prefs.systemAudioEnabled = config.recording.systemAudioEnabled;
+			}
+			if (Object.keys(prefs).length > 0) {
+				await deps.saveRecordingPreferences(prefs);
+			}
+			if (config.recording.countdownDelay !== undefined) {
+				await deps.setCountdownDelay(config.recording.countdownDelay);
+			}
+			if (config.recording.recordingsDirectory !== undefined) {
+				await deps.setRecordingsDirectory(config.recording.recordingsDirectory);
+			}
+			applied.recording = { ...config.recording };
+		}
+
+		if (config.export) {
+			applied.export = { ...config.export };
+		}
+
+		mergeConfig(applied);
+		return applied;
+	}
+
 	async function dispatchEditorCommand(payload: Record<string, unknown>) {
 		const result = await deps.dispatchEditorCommand(payload);
 		if (
@@ -171,43 +227,7 @@ export function createRecordlyApiHandlers(deps: RecordlyApiAdapterDependencies) 
 	return {
 		getStatus: deps.getStatus,
 		listSources: deps.listSources,
-		async setConfig(config: ApiConfig) {
-			const applied: ApiConfig = {};
-
-			if (config.source) {
-				applied.source = await applySourceConfig(config.source);
-			}
-
-			if (config.recording) {
-				const prefs: RecordingPreferences = {};
-				if (config.recording.microphoneEnabled !== undefined) {
-					prefs.microphoneEnabled = config.recording.microphoneEnabled;
-				}
-				if (config.recording.microphoneDeviceId !== undefined) {
-					prefs.microphoneDeviceId = config.recording.microphoneDeviceId;
-				}
-				if (config.recording.systemAudioEnabled !== undefined) {
-					prefs.systemAudioEnabled = config.recording.systemAudioEnabled;
-				}
-				if (Object.keys(prefs).length > 0) {
-					await deps.saveRecordingPreferences(prefs);
-				}
-				if (config.recording.countdownDelay !== undefined) {
-					await deps.setCountdownDelay(config.recording.countdownDelay);
-				}
-				if (config.recording.recordingsDirectory !== undefined) {
-					await deps.setRecordingsDirectory(config.recording.recordingsDirectory);
-				}
-				applied.recording = { ...config.recording };
-			}
-
-			if (config.export) {
-				applied.export = { ...config.export };
-			}
-
-			mergeConfig(applied);
-			return applied;
-		},
+		setConfig,
 		async startRecording(request?: unknown) {
 			const config = resolveStartConfig(request);
 			if (config?.source) {
@@ -221,6 +241,41 @@ export function createRecordlyApiHandlers(deps: RecordlyApiAdapterDependencies) 
 				...(currentConfig.export ?? {}),
 				...request,
 			}),
+		listProfiles: async () => ({
+			profiles: Array.from(profiles.values(), cloneProfile),
+		}),
+		async createProfile(request: ApiProfileCreateRequest) {
+			const id = request.id ?? deriveApiProfileId(request.name);
+			const existing = profiles.get(id);
+			const now = new Date().toISOString();
+			const profile: ApiProfile = {
+				id,
+				name: request.name,
+				config: cloneConfig(request.config),
+				createdAt: existing?.createdAt ?? now,
+				updatedAt: now,
+			};
+			profiles.set(id, profile);
+			return { profile: cloneProfile(profile) };
+		},
+		async getProfile(id: string) {
+			const profile = profiles.get(id);
+			return profile ? { profile: cloneProfile(profile) } : null;
+		},
+		async deleteProfile(id: string) {
+			return { deleted: profiles.delete(id) };
+		},
+		async applyProfile(id: string) {
+			const profile = profiles.get(id);
+			if (!profile) {
+				return null;
+			}
+			const applied = await setConfig(cloneConfig(profile.config));
+			return {
+				profile: cloneProfile(profile),
+				applied,
+			};
+		},
 		getEditorZooms: () => dispatchEditorCommand({ type: "get-zooms" }),
 		setEditorZooms: (zooms: ApiZoomRegion[]) =>
 			dispatchEditorCommand({ type: "set-zooms", zooms }),

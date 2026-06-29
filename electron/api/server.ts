@@ -30,6 +30,12 @@ import {
 	normalizeApiZoomSettingsPayload,
 } from "./editorState";
 import { type ApiJobStore, createApiJobStore } from "./jobStore";
+import {
+	API_PROFILE_SCHEMA_VERSION,
+	type ApiProfileCreateRequest,
+	getApiProfileSchema,
+	normalizeApiProfileCreatePayload,
+} from "./profiles";
 
 type ListenOptions = {
 	host: string;
@@ -43,6 +49,11 @@ export type RecordlyApiHandlers = {
 	startRecording: (request?: unknown) => Promise<unknown>;
 	stopRecording: () => Promise<unknown>;
 	exportRecording: (request: ApiExportRequest) => Promise<unknown>;
+	listProfiles: () => Promise<unknown>;
+	createProfile: (profile: ApiProfileCreateRequest) => Promise<unknown>;
+	getProfile: (id: string) => Promise<unknown | null>;
+	deleteProfile: (id: string) => Promise<unknown | null>;
+	applyProfile: (id: string) => Promise<unknown | null>;
 	getEditorZooms: () => Promise<unknown>;
 	setEditorZooms: (zooms: ApiZoomRegion[]) => Promise<unknown>;
 	addEditorZoom: (zoom: ApiZoomRegion) => Promise<unknown>;
@@ -198,6 +209,67 @@ export function createRecordlyApiServer({
 				}
 				const job = runJob("export", () => handlers.exportRecording(normalized.config));
 				jsonResponse(response, 202, { job });
+				return;
+			}
+
+			if (method === "GET" && parsedUrl.pathname === "/v1/profiles/schema") {
+				jsonResponse(response, 200, {
+					schemaVersion: API_PROFILE_SCHEMA_VERSION,
+					schema: getApiProfileSchema(),
+				});
+				return;
+			}
+
+			if (method === "GET" && parsedUrl.pathname === "/v1/profiles") {
+				jsonResponse(response, 200, await handlers.listProfiles());
+				return;
+			}
+
+			if (method === "POST" && parsedUrl.pathname === "/v1/profiles") {
+				const body = await readBody(request);
+				const normalized = normalizeApiProfileCreatePayload(body);
+				if (!normalized.success) {
+					jsonResponse(response, normalized.status, { error: normalized.error });
+					return;
+				}
+				jsonResponse(response, 201, await handlers.createProfile(normalized.config));
+				return;
+			}
+
+			const profileApplyMatch = parsedUrl.pathname.match(/^\/v1\/profiles\/([^/]+)\/apply$/);
+			if (profileApplyMatch && method === "POST") {
+				const result = await handlers.applyProfile(decodePathId(profileApplyMatch[1]));
+				if (!result) {
+					jsonResponse(response, 404, { error: "profile_not_found" });
+					return;
+				}
+				jsonResponse(response, 200, result);
+				return;
+			}
+
+			const profileMatch = parsedUrl.pathname.match(/^\/v1\/profiles\/([^/]+)$/);
+			if (profileMatch && method === "GET") {
+				const result = await handlers.getProfile(decodePathId(profileMatch[1]));
+				if (!result) {
+					jsonResponse(response, 404, { error: "profile_not_found" });
+					return;
+				}
+				jsonResponse(response, 200, result);
+				return;
+			}
+
+			if (profileMatch && method === "DELETE") {
+				const result = await handlers.deleteProfile(decodePathId(profileMatch[1]));
+				if (
+					!result ||
+					(typeof result === "object" &&
+						"deleted" in result &&
+						(result as { deleted?: unknown }).deleted === false)
+				) {
+					jsonResponse(response, 404, { error: "profile_not_found" });
+					return;
+				}
+				jsonResponse(response, 200, result);
 				return;
 			}
 
