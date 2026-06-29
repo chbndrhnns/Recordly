@@ -211,6 +211,8 @@ npm install
 npm run dev
 ```
 
+For the local automation API, see [Recordly API Mode](docs/api-mode.md).
+
 For packaged builds:
 
 ```bash

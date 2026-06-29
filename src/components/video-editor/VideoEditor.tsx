@@ -116,11 +116,7 @@ const PhSettings = (props: { className?: string; weight?: "fill" | "regular" }) 
 
 import type { SourceAudioTrackSettings } from "@/components/video-editor/audio/audioTypes";
 import { extensionHost } from "@/lib/extensions";
-import {
-	type ApiEditorCommand,
-	type ApiEditorCommandState,
-	applyApiEditorCommand,
-} from "./apiEditorCommands";
+import type { ApiEditorCommandState } from "./apiEditorCommands";
 import { useVideoEditorAudio } from "./audio/useVideoEditorAudio";
 import { resolveAutoCaptionSourcePath } from "./autoCaptionSource";
 import { CropControl } from "./CropControl";
@@ -223,6 +219,7 @@ import {
 	type ZoomRegion,
 	type ZoomTransitionEasing,
 } from "./types";
+import { useApiEditorCommands } from "./useApiEditorCommands";
 import VideoPlayback, { VideoPlaybackRef } from "./VideoPlayback";
 import {
 	buildLoopedCursorTelemetry,
@@ -677,31 +674,6 @@ export default function VideoEditor() {
 	const pendingUnsavedChangesDialogRef = useRef<PendingUnsavedChangesDialog | null>(null);
 	const projectSaveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
 	const smokeExportReadyStateRef = useRef<Record<string, unknown>>({});
-	const currentProjectSnapshotRef = useRef<EditorProjectData | null>(null);
-	const currentProjectPathRef = useRef<string | null>(null);
-	const applyLoadedProjectRef = useRef<
-		((candidate: unknown, path?: string | null) => Promise<boolean>) | null
-	>(null);
-	const apiEditorCommandStateRef = useRef<ApiEditorCommandState>({
-		zoomRegions,
-		zoomSettings: {
-			connectZooms,
-			zoomSmoothness,
-			zoomMotionBlur,
-			zoomTemporalMotionBlur,
-			zoomInDurationMs,
-			zoomInOverlapMs,
-			zoomOutDurationMs,
-			connectedZoomGapMs,
-			connectedZoomDurationMs,
-			zoomInEasing,
-			zoomOutEasing,
-			connectedZoomEasing,
-			zoomClassicMode,
-		},
-		autoCaptions,
-		autoCaptionSettings,
-	});
 	const [historyVersion, setHistoryVersion] = useState(0);
 	const timelineRef = useRef<TimelineEditorHandle>(null);
 
@@ -712,8 +684,8 @@ export default function VideoEditor() {
 		return `${mins}:${secs.toString().padStart(2, "0")}`;
 	}
 
-	useEffect(() => {
-		apiEditorCommandStateRef.current = {
+	const apiEditorCommandState = useMemo<ApiEditorCommandState>(
+		() => ({
 			zoomRegions,
 			zoomSettings: {
 				connectZooms,
@@ -732,28 +704,28 @@ export default function VideoEditor() {
 			},
 			autoCaptions,
 			autoCaptionSettings,
-		};
-	}, [
-		zoomRegions,
-		connectZooms,
-		zoomSmoothness,
-		zoomMotionBlur,
-		zoomTemporalMotionBlur,
-		zoomInDurationMs,
-		zoomInOverlapMs,
-		zoomOutDurationMs,
-		connectedZoomGapMs,
-		connectedZoomDurationMs,
-		zoomInEasing,
-		zoomOutEasing,
-		connectedZoomEasing,
-		zoomClassicMode,
-		autoCaptions,
-		autoCaptionSettings,
-	]);
+		}),
+		[
+			zoomRegions,
+			connectZooms,
+			zoomSmoothness,
+			zoomMotionBlur,
+			zoomTemporalMotionBlur,
+			zoomInDurationMs,
+			zoomInOverlapMs,
+			zoomOutDurationMs,
+			connectedZoomGapMs,
+			connectedZoomDurationMs,
+			zoomInEasing,
+			zoomOutEasing,
+			connectedZoomEasing,
+			zoomClassicMode,
+			autoCaptions,
+			autoCaptionSettings,
+		],
+	);
 
 	const applyApiEditorCommandState = useCallback((nextState: ApiEditorCommandState) => {
-		apiEditorCommandStateRef.current = nextState;
 		setZoomRegions(nextState.zoomRegions);
 		nextZoomIdRef.current = deriveNextId(
 			"zoom",
@@ -780,112 +752,6 @@ export default function VideoEditor() {
 		setAutoCaptions(nextState.autoCaptions);
 		setAutoCaptionSettings(nextState.autoCaptionSettings);
 	}, []);
-
-	useEffect(() => {
-		if (
-			typeof window.electronAPI.onApiEditorCommand !== "function" ||
-			typeof window.electronAPI.completeApiEditorCommand !== "function"
-		) {
-			return;
-		}
-
-		return window.electronAPI.onApiEditorCommand((command) => {
-			void (async () => {
-				let result: { success: boolean; error?: string; [key: string]: unknown };
-				try {
-					if (command.type === "suggest-zooms") {
-						if (!timelineRef.current) {
-							result = { success: false, error: "Timeline editor is not available" };
-						} else {
-							timelineRef.current.suggestZooms();
-							result = { success: true };
-						}
-						await window.electronAPI.completeApiEditorCommand(
-							command.commandId,
-							result,
-						);
-						return;
-					}
-
-					if (command.type === "get-project") {
-						const project = currentProjectSnapshotRef.current;
-						if (!project) {
-							result = { success: false, error: "Current project is not available" };
-						} else {
-							result = {
-								success: true,
-								project,
-								path: currentProjectPathRef.current,
-							};
-						}
-						await window.electronAPI.completeApiEditorCommand(
-							command.commandId,
-							result,
-						);
-						return;
-					}
-
-					if (command.type === "load-project") {
-						const applyLoadedProject = applyLoadedProjectRef.current;
-						if (!applyLoadedProject) {
-							result = { success: false, error: "Project loader is not available" };
-						} else {
-							const path = typeof command.path === "string" ? command.path : null;
-							const restored = await applyLoadedProject(command.project, path);
-							result = restored
-								? { success: true, project: command.project, path }
-								: { success: false, error: "Invalid project file format" };
-						}
-						await window.electronAPI.completeApiEditorCommand(
-							command.commandId,
-							result,
-						);
-						return;
-					}
-
-					if (command.type === "mark-project-saved") {
-						const path = typeof command.path === "string" ? command.path : null;
-						if (!validateProjectData(command.project)) {
-							result = { success: false, error: "Invalid project file format" };
-						} else {
-							const savedSnapshot = cloneStructured(command.project);
-							setCurrentProjectPath(path);
-							currentProjectPathRef.current = path;
-							setLastSavedSnapshot(savedSnapshot);
-							currentProjectSnapshotRef.current = savedSnapshot;
-							result = {
-								success: true,
-								project: savedSnapshot,
-								path,
-							};
-						}
-						await window.electronAPI.completeApiEditorCommand(
-							command.commandId,
-							result,
-						);
-						return;
-					}
-
-					const currentState = apiEditorCommandStateRef.current;
-					const applied = applyApiEditorCommand(
-						command as ApiEditorCommand,
-						currentState,
-					);
-					if (applied.result.success && applied.state !== currentState) {
-						applyApiEditorCommandState(applied.state);
-					}
-					result = applied.result;
-				} catch (error) {
-					result = {
-						success: false,
-						error: error instanceof Error ? error.message : String(error),
-					};
-				}
-
-				await window.electronAPI.completeApiEditorCommand(command.commandId, result);
-			})();
-		});
-	}, [applyApiEditorCommandState]);
 
 	useEffect(() => {
 		void window.electronAPI?.getPlatform?.()?.then((platform) => {
@@ -2338,10 +2204,6 @@ export default function VideoEditor() {
 		],
 	);
 
-	useEffect(() => {
-		applyLoadedProjectRef.current = applyLoadedProject;
-	}, [applyLoadedProject]);
-
 	const currentProjectSnapshot = useMemo(() => {
 		if (!currentSourcePath) {
 			return null;
@@ -2353,10 +2215,38 @@ export default function VideoEditor() {
 		);
 	}, [currentPersistedEditorState, currentSourcePath, lastSavedSnapshot?.projectId]);
 
-	useEffect(() => {
-		currentProjectSnapshotRef.current = currentProjectSnapshot;
-		currentProjectPathRef.current = currentProjectPath;
-	}, [currentProjectPath, currentProjectSnapshot]);
+	const suggestZoomsForApi = useCallback(() => {
+		if (!timelineRef.current) {
+			return false;
+		}
+		timelineRef.current.suggestZooms();
+		return true;
+	}, []);
+
+	const markProjectSavedForApi = useCallback((project: unknown, path: string | null) => {
+		if (!validateProjectData(project)) {
+			return { success: false, error: "Invalid project file format" };
+		}
+
+		const savedSnapshot = cloneStructured(project);
+		setCurrentProjectPath(path);
+		setLastSavedSnapshot(savedSnapshot);
+		return {
+			success: true,
+			project: savedSnapshot,
+			path,
+		};
+	}, []);
+
+	useApiEditorCommands({
+		commandState: apiEditorCommandState,
+		applyCommandState: applyApiEditorCommandState,
+		suggestZooms: suggestZoomsForApi,
+		currentProject: currentProjectSnapshot,
+		currentProjectPath,
+		applyLoadedProject,
+		markProjectSaved: markProjectSavedForApi,
+	});
 
 	const resolveProjectSaveDialog = useCallback((saved: boolean) => {
 		const pendingDialog = pendingProjectSaveDialogRef.current;

@@ -30,6 +30,7 @@ import {
 	normalizeApiZoomSettingsPayload,
 } from "./editorState";
 import { type ApiJobStore, createApiJobStore } from "./jobStore";
+import { getRecordlyApiOpenApiDocument } from "./openApi";
 import {
 	API_PROFILE_SCHEMA_VERSION,
 	type ApiProfileCreateRequest,
@@ -168,6 +169,11 @@ export function createRecordlyApiServer({
 
 			const parsedUrl = new URL(request.url ?? "/", "http://127.0.0.1");
 			const method = request.method ?? "GET";
+
+			if (method === "GET" && parsedUrl.pathname === "/v1/openapi.json") {
+				jsonResponse(response, 200, getRecordlyApiOpenApiDocument());
+				return;
+			}
 
 			if (method === "GET" && parsedUrl.pathname === "/v1/status") {
 				jsonResponse(response, 200, await handlers.getStatus());

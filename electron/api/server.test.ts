@@ -110,6 +110,36 @@ describe("createRecordlyApiServer", () => {
 		});
 	});
 
+	it("serves the OpenAPI discovery document", async () => {
+		const server = await startTestServer();
+
+		const response = await fetch(`${server.url}/v1/openapi.json`, {
+			headers: { authorization: "Bearer test-token" },
+		});
+
+		expect(response.status).toBe(200);
+		expect(await readJson(response)).toMatchObject({
+			openapi: "3.1.0",
+			info: { title: "Recordly Local API" },
+			paths: {
+				"/v1/status": {
+					get: { operationId: "getStatus" },
+				},
+				"/v1/recordings/start": {
+					post: { operationId: "startRecording" },
+				},
+				"/v1/openapi.json": {
+					get: { operationId: "getOpenApiDocument" },
+				},
+			},
+			components: {
+				securitySchemes: {
+					bearerAuth: { type: "http", scheme: "bearer" },
+				},
+			},
+		});
+	});
+
 	it("normalizes config payloads before handing them to the app adapter", async () => {
 		const setConfig = vi.fn(async (config) => ({ applied: config }));
 		const server = await startTestServer({ setConfig });

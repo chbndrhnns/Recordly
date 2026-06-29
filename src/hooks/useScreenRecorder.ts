@@ -8,6 +8,11 @@ import {
 	selectRecordingMimeType,
 	selectWebcamRecordingMimeType,
 } from "./recordingMimeType";
+import {
+	type ApiRecordingCommandResult,
+	type ApiRecordingStartOptions,
+	useApiRecordingCommands,
+} from "./useApiRecordingCommands";
 
 const TARGET_FRAME_RATE = 60;
 const TARGET_WIDTH = 3840;
@@ -149,20 +154,6 @@ type UseScreenRecorderReturn = {
 	setWebcamDeviceId: (deviceId: string | undefined) => void;
 	countdownDelay: number;
 	setCountdownDelay: (delay: number) => void;
-};
-
-type ApiRecordingStartOptions = {
-	microphoneEnabled?: boolean;
-	microphoneDeviceId?: string | null;
-	systemAudioEnabled?: boolean;
-};
-
-type ApiRecordingCommandResult = {
-	success: boolean;
-	recording?: boolean;
-	videoPath?: string;
-	webcamPath?: string | null;
-	error?: string;
 };
 
 function getErrorMessage(error: unknown) {
@@ -2179,46 +2170,10 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 		});
 	}, [recording]);
 
-	const startRecordingFromApiRef = useRef(startRecording);
-	useEffect(() => {
-		startRecordingFromApiRef.current = startRecording;
+	useApiRecordingCommands({
+		startRecording,
+		stopRecording: stopRecordingFromApi,
 	});
-
-	useEffect(() => {
-		if (
-			typeof window.electronAPI?.onApiRecordingCommand !== "function" ||
-			typeof window.electronAPI?.completeApiRecordingCommand !== "function"
-		) {
-			return;
-		}
-
-		return window.electronAPI.onApiRecordingCommand((command) => {
-			void (async () => {
-				let result: ApiRecordingCommandResult;
-				try {
-					if (command.type === "start") {
-						result = await startRecordingFromApiRef.current(
-							command.config?.recording ?? {},
-						);
-					} else if (command.type === "stop") {
-						result = await stopRecordingFromApi();
-					} else {
-						result = {
-							success: false,
-							error: `Unsupported API command: ${command.type}`,
-						};
-					}
-				} catch (error) {
-					result = {
-						success: false,
-						error: error instanceof Error ? error.message : String(error),
-					};
-				}
-
-				await window.electronAPI.completeApiRecordingCommand(command.commandId, result);
-			})();
-		});
-	}, [stopRecordingFromApi]);
 
 	return {
 		recording,
