@@ -36,6 +36,12 @@ import {
 	getApiProfileSchema,
 	normalizeApiProfileCreatePayload,
 } from "./profiles";
+import {
+	type ApiProjectLoadRequest,
+	type ApiProjectSaveRequest,
+	normalizeApiProjectLoadPayload,
+	normalizeApiProjectSavePayload,
+} from "./projects";
 
 type ListenOptions = {
 	host: string;
@@ -49,6 +55,10 @@ export type RecordlyApiHandlers = {
 	startRecording: (request?: unknown) => Promise<unknown>;
 	stopRecording: () => Promise<unknown>;
 	exportRecording: (request: ApiExportRequest) => Promise<unknown>;
+	listProjects: () => Promise<unknown>;
+	getCurrentProject: () => Promise<unknown | null>;
+	saveProject: (request: ApiProjectSaveRequest) => Promise<unknown>;
+	loadProject: (request: ApiProjectLoadRequest) => Promise<unknown>;
 	listProfiles: () => Promise<unknown>;
 	createProfile: (profile: ApiProfileCreateRequest) => Promise<unknown>;
 	getProfile: (id: string) => Promise<unknown | null>;
@@ -209,6 +219,43 @@ export function createRecordlyApiServer({
 				}
 				const job = runJob("export", () => handlers.exportRecording(normalized.config));
 				jsonResponse(response, 202, { job });
+				return;
+			}
+
+			if (method === "GET" && parsedUrl.pathname === "/v1/projects") {
+				jsonResponse(response, 200, await handlers.listProjects());
+				return;
+			}
+
+			if (method === "GET" && parsedUrl.pathname === "/v1/projects/current") {
+				const result = await handlers.getCurrentProject();
+				if (!result) {
+					jsonResponse(response, 404, { error: "project_not_found" });
+					return;
+				}
+				jsonResponse(response, 200, result);
+				return;
+			}
+
+			if (method === "POST" && parsedUrl.pathname === "/v1/projects/save") {
+				const body = await readBody(request);
+				const normalized = normalizeApiProjectSavePayload(body);
+				if (!normalized.success) {
+					jsonResponse(response, normalized.status, { error: normalized.error });
+					return;
+				}
+				jsonResponse(response, 200, await handlers.saveProject(normalized.config));
+				return;
+			}
+
+			if (method === "POST" && parsedUrl.pathname === "/v1/projects/load") {
+				const body = await readBody(request);
+				const normalized = normalizeApiProjectLoadPayload(body);
+				if (!normalized.success) {
+					jsonResponse(response, normalized.status, { error: normalized.error });
+					return;
+				}
+				jsonResponse(response, 200, await handlers.loadProject(normalized.config));
 				return;
 			}
 

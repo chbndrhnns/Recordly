@@ -15,6 +15,7 @@ import type {
 } from "./editorState";
 import type { ApiProfile, ApiProfileCreateRequest } from "./profiles";
 import { deriveApiProfileId } from "./profiles";
+import type { ApiProjectLoadRequest, ApiProjectSaveRequest } from "./projects";
 
 type ApiDesktopSource = Record<string, unknown> & {
 	id?: string;
@@ -39,6 +40,9 @@ export type RecordlyApiAdapterDependencies = {
 	startRecording: (config?: ApiConfig) => Promise<unknown>;
 	stopRecording: () => Promise<unknown>;
 	exportRecording: (request: ApiExportRequest) => Promise<unknown>;
+	listProjectFiles: () => Promise<unknown>;
+	saveProjectFile: (project: unknown, request: ApiProjectSaveRequest) => Promise<unknown>;
+	loadProjectFile: (request: ApiProjectLoadRequest) => Promise<unknown>;
 	dispatchEditorCommand: (payload: Record<string, unknown>) => Promise<unknown>;
 	generateCaptions: (request: ApiCaptionGenerateRequest) => Promise<unknown>;
 };
@@ -224,6 +228,65 @@ export function createRecordlyApiHandlers(deps: RecordlyApiAdapterDependencies) 
 		return [];
 	}
 
+	function getProjectFromEditorResult(result: unknown) {
+		if (!result || typeof result !== "object") {
+			throw new Error("Current project is not available");
+		}
+		const candidate = result as { project?: unknown };
+		if (!candidate.project || typeof candidate.project !== "object") {
+			throw new Error("Current project is not available");
+		}
+		return candidate.project;
+	}
+
+	function getLoadedProjectFromResult(result: unknown) {
+		if (!result || typeof result !== "object") {
+			throw new Error("Project load failed");
+		}
+		const candidate = result as { success?: unknown; project?: unknown; message?: unknown };
+		if (candidate.success === false) {
+			throw new Error(
+				typeof candidate.message === "string" ? candidate.message : "Project load failed",
+			);
+		}
+		if (!candidate.project || typeof candidate.project !== "object") {
+			throw new Error("Loaded project data is missing");
+		}
+		return candidate.project;
+	}
+
+	function getSavedProjectSyncPayload(
+		project: unknown,
+		result: unknown,
+		request: ApiProjectSaveRequest,
+	) {
+		if (!result || typeof result !== "object") {
+			return null;
+		}
+		const candidate = result as {
+			success?: unknown;
+			path?: unknown;
+			projectId?: unknown;
+		};
+		if (candidate.success === false) {
+			return null;
+		}
+		if (!project || typeof project !== "object" || Array.isArray(project)) {
+			return null;
+		}
+		const path =
+			typeof candidate.path === "string"
+				? candidate.path
+				: typeof request.path === "string"
+					? request.path
+					: null;
+		const savedProject =
+			typeof candidate.projectId === "string" && candidate.projectId.trim().length > 0
+				? { ...project, projectId: candidate.projectId }
+				: project;
+		return { path, project: savedProject };
+	}
+
 	return {
 		getStatus: deps.getStatus,
 		listSources: deps.listSources,
@@ -241,6 +304,53 @@ export function createRecordlyApiHandlers(deps: RecordlyApiAdapterDependencies) 
 				...(currentConfig.export ?? {}),
 				...request,
 			}),
+		listProjects: deps.listProjectFiles,
+		getCurrentProject: async () => {
+			try {
+				return await dispatchEditorCommand({ type: "get-project" });
+			} catch (error) {
+				if (
+					error instanceof Error &&
+					/Current project is not available|No video loaded/.test(error.message)
+				) {
+					return null;
+				}
+				throw error;
+			}
+		},
+		async saveProject(request: ApiProjectSaveRequest) {
+			const usesCurrentEditorProject = request.project === undefined;
+			const project =
+				request.project ??
+				getProjectFromEditorResult(await dispatchEditorCommand({ type: "get-project" }));
+			const result = await deps.saveProjectFile(project, request);
+			if (usesCurrentEditorProject) {
+				const syncPayload = getSavedProjectSyncPayload(project, result, request);
+				if (syncPayload) {
+					await dispatchEditorCommand({
+						type: "mark-project-saved",
+						path: syncPayload.path,
+						project: syncPayload.project,
+					});
+				}
+			}
+			return result;
+		},
+		async loadProject(request: ApiProjectLoadRequest) {
+			const result = await deps.loadProjectFile(request);
+			const project = getLoadedProjectFromResult(result);
+			await dispatchEditorCommand({
+				type: "load-project",
+				project,
+				path:
+					result &&
+					typeof result === "object" &&
+					typeof (result as { path?: unknown }).path === "string"
+						? (result as { path: string }).path
+						: request.path,
+			});
+			return result;
+		},
 		listProfiles: async () => ({
 			profiles: Array.from(profiles.values(), cloneProfile),
 		}),

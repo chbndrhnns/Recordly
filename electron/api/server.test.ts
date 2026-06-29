@@ -18,6 +18,17 @@ async function startTestServer(
 			exportRecording: vi.fn(async (request) => ({
 				outputPath: request.outputPath ?? "/tmp/export.mp4",
 			})),
+			listProjects: vi.fn(async () => ({ projectsDir: "/tmp/projects", entries: [] })),
+			getCurrentProject: vi.fn(async () => null),
+			saveProject: vi.fn(async (request) => ({
+				success: true,
+				path: request.path ?? "/tmp/current.recordly",
+			})),
+			loadProject: vi.fn(async (request) => ({
+				success: true,
+				path: request.path,
+				project: { version: 1, videoPath: "/tmp/input.mp4", editor: {} },
+			})),
 			listProfiles: vi.fn(async () => ({ profiles: [] })),
 			createProfile: vi.fn(async (profile) => ({
 				profile: {
@@ -183,6 +194,103 @@ describe("createRecordlyApiServer", () => {
 		expect(exportResponse.status).toBe(202);
 		expect(await readJson(exportResponse)).toMatchObject({
 			job: { kind: "export", status: "queued" },
+		});
+	});
+
+	it("lists, saves, loads, and returns the current project", async () => {
+		const project = { version: 1, videoPath: "/tmp/input.mp4", editor: {} };
+		const listProjects = vi.fn(async () => ({
+			projectsDir: "/tmp/projects",
+			entries: [{ path: "/tmp/projects/demo.recordly", name: "demo" }],
+		}));
+		const getCurrentProject = vi.fn(async () => ({
+			project,
+			path: "/tmp/projects/demo.recordly",
+		}));
+		const saveProject = vi.fn(async (request) => ({
+			success: true,
+			path: request.path,
+			projectId: "project-1",
+		}));
+		const loadProject = vi.fn(async (request) => ({
+			success: true,
+			path: request.path,
+			project,
+		}));
+		const server = await startTestServer({
+			listProjects,
+			getCurrentProject,
+			saveProject,
+			loadProject,
+		});
+
+		const listResponse = await fetch(`${server.url}/v1/projects`, {
+			headers: { authorization: "Bearer test-token" },
+		});
+		expect(listResponse.status).toBe(200);
+		expect(await readJson(listResponse)).toMatchObject({
+			projectsDir: "/tmp/projects",
+			entries: [{ name: "demo" }],
+		});
+
+		const currentResponse = await fetch(`${server.url}/v1/projects/current`, {
+			headers: { authorization: "Bearer test-token" },
+		});
+		expect(currentResponse.status).toBe(200);
+		expect(await readJson(currentResponse)).toMatchObject({
+			path: "/tmp/projects/demo.recordly",
+			project: { videoPath: "/tmp/input.mp4" },
+		});
+
+		const saveResponse = await fetch(`${server.url}/v1/projects/save`, {
+			method: "POST",
+			headers: {
+				authorization: "Bearer test-token",
+				"content-type": "application/json",
+			},
+			body: JSON.stringify({
+				path: "/tmp/projects/demo.recordly",
+				project,
+			}),
+		});
+		expect(saveResponse.status).toBe(200);
+		expect(saveProject).toHaveBeenCalledWith({
+			path: "/tmp/projects/demo.recordly",
+			project,
+		});
+		expect(await readJson(saveResponse)).toMatchObject({
+			success: true,
+			path: "/tmp/projects/demo.recordly",
+		});
+
+		const loadResponse = await fetch(`${server.url}/v1/projects/load`, {
+			method: "POST",
+			headers: {
+				authorization: "Bearer test-token",
+				"content-type": "application/json",
+			},
+			body: JSON.stringify({ path: "/tmp/projects/demo.recordly" }),
+		});
+		expect(loadResponse.status).toBe(200);
+		expect(loadProject).toHaveBeenCalledWith({ path: "/tmp/projects/demo.recordly" });
+		expect(await readJson(loadResponse)).toMatchObject({
+			success: true,
+			project: { videoPath: "/tmp/input.mp4" },
+		});
+	});
+
+	it("returns not found when no current project is open", async () => {
+		const server = await startTestServer({
+			getCurrentProject: vi.fn(async () => null),
+		});
+
+		const response = await fetch(`${server.url}/v1/projects/current`, {
+			headers: { authorization: "Bearer test-token" },
+		});
+
+		expect(response.status).toBe(404);
+		expect(await readJson(response)).toMatchObject({
+			error: "project_not_found",
 		});
 	});
 

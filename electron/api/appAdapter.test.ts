@@ -16,6 +16,16 @@ function createDeps(overrides: Partial<Parameters<typeof createRecordlyApiHandle
 		startRecording: vi.fn(async () => ({ recording: true })),
 		stopRecording: vi.fn(async () => ({ videoPath: "/tmp/recording.mp4" })),
 		exportRecording: vi.fn(async () => ({ outputPath: "/tmp/export.mp4" })),
+		listProjectFiles: vi.fn(async () => ({ projectsDir: "/tmp/projects", entries: [] })),
+		saveProjectFile: vi.fn(async () => ({
+			success: true,
+			path: "/tmp/projects/demo.recordly",
+		})),
+		loadProjectFile: vi.fn(async (request) => ({
+			success: true,
+			path: request.path,
+			project: { version: 1, videoPath: "/tmp/input.mp4", editor: {} },
+		})),
 		dispatchEditorCommand: vi.fn(async (payload) => ({ success: true, payload })),
 		generateCaptions: vi.fn(async () => ({
 			cues: [{ id: "caption-1", startMs: 0, endMs: 1000, text: "Hello" }],
@@ -245,6 +255,83 @@ describe("createRecordlyApiHandlers", () => {
 
 		expect(await handlers.deleteProfile("daily-demo")).toEqual({ deleted: true });
 		expect(await handlers.getProfile("daily-demo")).toBeNull();
+	});
+
+	it("lists projects and saves explicit or current editor project files", async () => {
+		const explicitProject = { version: 1, videoPath: "/tmp/explicit.mp4", editor: {} };
+		const currentProject = { version: 1, videoPath: "/tmp/current.mp4", editor: {} };
+		const saveProjectFile = vi.fn(async (project, request) => ({
+			success: true,
+			path: request.path,
+			projectId: "project-1",
+			project,
+		}));
+		const dispatchEditorCommand = vi.fn(async (payload) => {
+			if (payload.type === "get-project") {
+				return { success: true, project: currentProject, path: "/tmp/current.recordly" };
+			}
+			return { success: true, payload };
+		});
+		const handlers = createRecordlyApiHandlers(
+			createDeps({ saveProjectFile, dispatchEditorCommand }),
+		);
+
+		await expect(handlers.listProjects()).resolves.toMatchObject({
+			projectsDir: "/tmp/projects",
+			entries: [],
+		});
+
+		await handlers.saveProject({
+			path: "/tmp/explicit.recordly",
+			project: explicitProject,
+		});
+		expect(saveProjectFile).toHaveBeenCalledWith(explicitProject, {
+			path: "/tmp/explicit.recordly",
+			project: explicitProject,
+		});
+		expect(dispatchEditorCommand).not.toHaveBeenCalled();
+
+		await handlers.saveProject({ path: "/tmp/current.recordly" });
+		expect(dispatchEditorCommand).toHaveBeenNthCalledWith(1, { type: "get-project" });
+		expect(saveProjectFile).toHaveBeenLastCalledWith(currentProject, {
+			path: "/tmp/current.recordly",
+		});
+		expect(dispatchEditorCommand).toHaveBeenNthCalledWith(2, {
+			type: "mark-project-saved",
+			path: "/tmp/current.recordly",
+			project: {
+				...currentProject,
+				projectId: "project-1",
+			},
+		});
+	});
+
+	it("loads project files and applies them to the editor", async () => {
+		const project = { version: 1, videoPath: "/tmp/input.mp4", editor: {} };
+		const loadProjectFile = vi.fn(async (request) => ({
+			success: true,
+			path: request.path,
+			project,
+		}));
+		const dispatchEditorCommand = vi.fn(async (payload) => ({ success: true, payload }));
+		const handlers = createRecordlyApiHandlers(
+			createDeps({ loadProjectFile, dispatchEditorCommand }),
+		);
+
+		await expect(
+			handlers.loadProject({ path: "/tmp/projects/demo.recordly" }),
+		).resolves.toMatchObject({
+			success: true,
+			path: "/tmp/projects/demo.recordly",
+			project,
+		});
+
+		expect(loadProjectFile).toHaveBeenCalledWith({ path: "/tmp/projects/demo.recordly" });
+		expect(dispatchEditorCommand).toHaveBeenCalledWith({
+			type: "load-project",
+			project,
+			path: "/tmp/projects/demo.recordly",
+		});
 	});
 
 	it("dispatches editor zoom and caption commands to the renderer", async () => {

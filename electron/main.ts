@@ -21,6 +21,7 @@ import type { ApiExportRequest } from "./api/config";
 import { resolveApiModeConfig } from "./api/config";
 import { getApiSmokeExportResult } from "./api/exportResult";
 import { ensureApiHudWindow } from "./api/hudWindow";
+import type { ApiProjectLoadRequest, ApiProjectSaveRequest } from "./api/projects";
 import { createApiRendererCommandBridge } from "./api/rendererCommandBridge";
 import { createRecordlyApiServer } from "./api/server";
 import { RECORDINGS_DIR } from "./appPaths";
@@ -28,6 +29,7 @@ import { showCursor } from "./cursorHider";
 import { registerExtensionIpcHandlers } from "./extensions/extensionIpc";
 import { getGpuSwitches } from "./gpuSwitches";
 import { generateAutoCaptionsFromVideo } from "./ipc/captions/generate";
+import { LEGACY_PROJECT_FILE_EXTENSIONS, PROJECT_FILE_EXTENSION } from "./ipc/constants";
 import {
 	cleanupAllExportStreams,
 	cleanupNativeVideoExportSessions,
@@ -35,10 +37,16 @@ import {
 	killWindowsCaptureProcess,
 	registerIpcHandlers,
 } from "./ipc/handlers";
-import { persistRecordingsDirectorySetting } from "./ipc/project/manager";
+import {
+	listProjectLibraryEntries,
+	loadProjectFromPath,
+	persistRecordingsDirectorySetting,
+	rememberRecentProject,
+	saveProjectThumbnail,
+} from "./ipc/project/manager";
 import { writeCountdownDelay, writeRecordingPreferences } from "./ipc/register/settings";
 import { getApiDesktopSources } from "./ipc/register/sources";
-import { setSelectedSource } from "./ipc/state";
+import { currentProjectPath, setCurrentProjectPath, setSelectedSource } from "./ipc/state";
 import type { SelectedSource } from "./ipc/types";
 import { ensureMediaServer } from "./mediaServer";
 import { ensurePackagedRendererServer } from "./rendererServer";
@@ -889,6 +897,87 @@ async function setApiRecordingsDirectory(directoryPath: string) {
 	return { success: true, path: resolvedPath };
 }
 
+function getApiProjectId(projectData: unknown) {
+	if (!projectData || typeof projectData !== "object") {
+		return null;
+	}
+	const projectId = (projectData as { projectId?: unknown }).projectId;
+	return typeof projectId === "string" && projectId.trim().length > 0 ? projectId : null;
+}
+
+function withApiProjectId(projectData: unknown, projectId: string) {
+	if (!projectData || typeof projectData !== "object" || Array.isArray(projectData)) {
+		return projectData;
+	}
+	return {
+		...projectData,
+		projectId,
+	};
+}
+
+function ensureApiProjectDataHasProjectId(projectData: unknown) {
+	const existingProjectId = getApiProjectId(projectData);
+	if (existingProjectId) {
+		return { projectId: existingProjectId, projectData };
+	}
+	const projectId = randomUUID();
+	return {
+		projectId,
+		projectData: withApiProjectId(projectData, projectId),
+	};
+}
+
+function hasApiProjectSaveExtension(filePath: string) {
+	const extension = path.extname(filePath).replace(/^\./, "").toLowerCase();
+	return [PROJECT_FILE_EXTENSION, ...LEGACY_PROJECT_FILE_EXTENSIONS, "json"].includes(extension);
+}
+
+async function saveApiProjectFile(projectData: unknown, request: ApiProjectSaveRequest) {
+	const targetPath = request.path
+		? path.resolve(request.path)
+		: currentProjectPath
+			? path.resolve(currentProjectPath)
+			: null;
+	if (!targetPath) {
+		throw new Error("Project save requires path when no current project is active");
+	}
+	if (!hasApiProjectSaveExtension(targetPath)) {
+		throw new Error("Project save path must end with .recordly or .json");
+	}
+
+	const preparedProject = ensureApiProjectDataHasProjectId(projectData);
+	await fs.mkdir(path.dirname(targetPath), { recursive: true });
+	await fs.writeFile(targetPath, JSON.stringify(preparedProject.projectData, null, 2), "utf-8");
+	if (request.project === undefined) {
+		setCurrentProjectPath(targetPath);
+	}
+	await saveProjectThumbnail(targetPath, request.thumbnailDataUrl);
+	await rememberRecentProject(targetPath);
+	return {
+		success: true,
+		path: targetPath,
+		projectId: preparedProject.projectId,
+		message: "Project saved successfully",
+	};
+}
+
+async function listApiProjectFiles() {
+	const library = await listProjectLibraryEntries();
+	return {
+		success: true,
+		projectsDir: library.projectsDir,
+		entries: library.entries,
+	};
+}
+
+async function loadApiProjectFile(request: ApiProjectLoadRequest) {
+	const result = await loadProjectFromPath(request.path);
+	if (!result.success) {
+		throw new Error(result.message || "Failed to load project file");
+	}
+	return result;
+}
+
 function ensureHudWindowForApi() {
 	const hud = ensureApiHudWindow({
 		getHudOverlayWindow,
@@ -1114,6 +1203,9 @@ app.whenReady().then(async () => {
 					dispatchApiRecordingCommand({ type: "start", config }),
 				stopRecording: async () => dispatchApiRecordingCommand({ type: "stop" }),
 				exportRecording: runApiSmokeExport,
+				listProjectFiles: listApiProjectFiles,
+				saveProjectFile: saveApiProjectFile,
+				loadProjectFile: loadApiProjectFile,
 				dispatchEditorCommand: dispatchApiEditorCommand,
 				generateCaptions: async (request) => generateAutoCaptionsFromVideo(request),
 			}),

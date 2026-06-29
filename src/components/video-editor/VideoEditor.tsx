@@ -677,6 +677,11 @@ export default function VideoEditor() {
 	const pendingUnsavedChangesDialogRef = useRef<PendingUnsavedChangesDialog | null>(null);
 	const projectSaveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
 	const smokeExportReadyStateRef = useRef<Record<string, unknown>>({});
+	const currentProjectSnapshotRef = useRef<EditorProjectData | null>(null);
+	const currentProjectPathRef = useRef<string | null>(null);
+	const applyLoadedProjectRef = useRef<
+		((candidate: unknown, path?: string | null) => Promise<boolean>) | null
+	>(null);
 	const apiEditorCommandStateRef = useRef<ApiEditorCommandState>({
 		zoomRegions,
 		zoomSettings: {
@@ -794,6 +799,65 @@ export default function VideoEditor() {
 						} else {
 							timelineRef.current.suggestZooms();
 							result = { success: true };
+						}
+						await window.electronAPI.completeApiEditorCommand(
+							command.commandId,
+							result,
+						);
+						return;
+					}
+
+					if (command.type === "get-project") {
+						const project = currentProjectSnapshotRef.current;
+						if (!project) {
+							result = { success: false, error: "Current project is not available" };
+						} else {
+							result = {
+								success: true,
+								project,
+								path: currentProjectPathRef.current,
+							};
+						}
+						await window.electronAPI.completeApiEditorCommand(
+							command.commandId,
+							result,
+						);
+						return;
+					}
+
+					if (command.type === "load-project") {
+						const applyLoadedProject = applyLoadedProjectRef.current;
+						if (!applyLoadedProject) {
+							result = { success: false, error: "Project loader is not available" };
+						} else {
+							const path = typeof command.path === "string" ? command.path : null;
+							const restored = await applyLoadedProject(command.project, path);
+							result = restored
+								? { success: true, project: command.project, path }
+								: { success: false, error: "Invalid project file format" };
+						}
+						await window.electronAPI.completeApiEditorCommand(
+							command.commandId,
+							result,
+						);
+						return;
+					}
+
+					if (command.type === "mark-project-saved") {
+						const path = typeof command.path === "string" ? command.path : null;
+						if (!validateProjectData(command.project)) {
+							result = { success: false, error: "Invalid project file format" };
+						} else {
+							const savedSnapshot = cloneStructured(command.project);
+							setCurrentProjectPath(path);
+							currentProjectPathRef.current = path;
+							setLastSavedSnapshot(savedSnapshot);
+							currentProjectSnapshotRef.current = savedSnapshot;
+							result = {
+								success: true,
+								project: savedSnapshot,
+								path,
+							};
 						}
 						await window.electronAPI.completeApiEditorCommand(
 							command.commandId,
@@ -2274,6 +2338,10 @@ export default function VideoEditor() {
 		],
 	);
 
+	useEffect(() => {
+		applyLoadedProjectRef.current = applyLoadedProject;
+	}, [applyLoadedProject]);
+
 	const currentProjectSnapshot = useMemo(() => {
 		if (!currentSourcePath) {
 			return null;
@@ -2284,6 +2352,11 @@ export default function VideoEditor() {
 			lastSavedSnapshot?.projectId ?? null,
 		);
 	}, [currentPersistedEditorState, currentSourcePath, lastSavedSnapshot?.projectId]);
+
+	useEffect(() => {
+		currentProjectSnapshotRef.current = currentProjectSnapshot;
+		currentProjectPathRef.current = currentProjectPath;
+	}, [currentProjectPath, currentProjectSnapshot]);
 
 	const resolveProjectSaveDialog = useCallback((saved: boolean) => {
 		const pendingDialog = pendingProjectSaveDialogRef.current;
