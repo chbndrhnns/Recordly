@@ -64,6 +64,76 @@ function hasAppSetting(store: Record<string, unknown>, key: string): boolean {
 	return Reflect.getOwnPropertyDescriptor(store, key) !== undefined;
 }
 
+export async function readRecordingPreferences() {
+	try {
+		const content = await fs.readFile(RECORDINGS_SETTINGS_FILE, "utf-8");
+		const parsed = parseJsonWithByteOrderMark<Record<string, unknown>>(content);
+		return {
+			success: true,
+			microphoneEnabled: parsed.microphoneEnabled === true,
+			microphoneDeviceId:
+				typeof parsed.microphoneDeviceId === "string"
+					? parsed.microphoneDeviceId
+					: undefined,
+			systemAudioEnabled: parsed.systemAudioEnabled === true,
+		};
+	} catch {
+		return {
+			success: true,
+			microphoneEnabled: false,
+			microphoneDeviceId: undefined,
+			systemAudioEnabled: false,
+		};
+	}
+}
+
+export async function writeRecordingPreferences(prefs: {
+	microphoneEnabled?: boolean;
+	microphoneDeviceId?: string | null;
+	systemAudioEnabled?: boolean;
+}) {
+	let existing: Record<string, unknown> = {};
+	try {
+		const content = await fs.readFile(RECORDINGS_SETTINGS_FILE, "utf-8");
+		existing = parseJsonWithByteOrderMark<Record<string, unknown>>(content);
+	} catch {
+		// file doesn't exist yet
+	}
+
+	const merged = { ...existing };
+	if (prefs.microphoneEnabled !== undefined) {
+		merged.microphoneEnabled = prefs.microphoneEnabled;
+	}
+	if (Reflect.getOwnPropertyDescriptor(prefs, "microphoneDeviceId") !== undefined) {
+		if (prefs.microphoneDeviceId === null || prefs.microphoneDeviceId === undefined) {
+			delete merged.microphoneDeviceId;
+		} else {
+			merged.microphoneDeviceId = prefs.microphoneDeviceId;
+		}
+	}
+	if (prefs.systemAudioEnabled !== undefined) {
+		merged.systemAudioEnabled = prefs.systemAudioEnabled;
+	}
+
+	await fs.writeFile(RECORDINGS_SETTINGS_FILE, JSON.stringify(merged, null, 2), "utf-8");
+	return { success: true };
+}
+
+export async function readCountdownDelay() {
+	try {
+		const content = await fs.readFile(COUNTDOWN_SETTINGS_FILE, "utf-8");
+		const parsed = parseJsonWithByteOrderMark<{ delay?: number }>(content);
+		return { success: true, delay: parsed.delay ?? 3 };
+	} catch {
+		return { success: true, delay: 3 };
+	}
+}
+
+export async function writeCountdownDelay(delay: number) {
+	await fs.writeFile(COUNTDOWN_SETTINGS_FILE, JSON.stringify({ delay }, null, 2), "utf-8");
+	return { success: true };
+}
+
 export function registerSettingsHandlers() {
 	ipcMain.handle("app:getVersion", () => {
 		return app.getVersion();
@@ -143,26 +213,7 @@ export function registerSettingsHandlers() {
 	// Countdown timer before recording
 	// ---------------------------------------------------------------------------
 	ipcMain.handle("get-recording-preferences", async () => {
-		try {
-			const content = await fs.readFile(RECORDINGS_SETTINGS_FILE, "utf-8");
-			const parsed = parseJsonWithByteOrderMark<Record<string, unknown>>(content);
-			return {
-				success: true,
-				microphoneEnabled: parsed.microphoneEnabled === true,
-				microphoneDeviceId:
-					typeof parsed.microphoneDeviceId === "string"
-						? parsed.microphoneDeviceId
-						: undefined,
-				systemAudioEnabled: parsed.systemAudioEnabled === true,
-			};
-		} catch {
-			return {
-				success: true,
-				microphoneEnabled: false,
-				microphoneDeviceId: undefined,
-				systemAudioEnabled: false,
-			};
-		}
+		return readRecordingPreferences();
 	});
 
 	ipcMain.handle("get-recording-audio-lab-config", () => {
@@ -180,20 +231,7 @@ export function registerSettingsHandlers() {
 			},
 		) => {
 			try {
-				let existing: Record<string, unknown> = {};
-				try {
-					const content = await fs.readFile(RECORDINGS_SETTINGS_FILE, "utf-8");
-					existing = parseJsonWithByteOrderMark<Record<string, unknown>>(content);
-				} catch {
-					// file doesn't exist yet
-				}
-				const merged = { ...existing, ...prefs };
-				await fs.writeFile(
-					RECORDINGS_SETTINGS_FILE,
-					JSON.stringify(merged, null, 2),
-					"utf-8",
-				);
-				return { success: true };
+				return await writeRecordingPreferences(prefs);
 			} catch (error) {
 				console.error("Failed to save recording preferences:", error);
 				return { success: false, error: String(error) };
@@ -202,23 +240,12 @@ export function registerSettingsHandlers() {
 	);
 
 	ipcMain.handle("get-countdown-delay", async () => {
-		try {
-			const content = await fs.readFile(COUNTDOWN_SETTINGS_FILE, "utf-8");
-			const parsed = parseJsonWithByteOrderMark<{ delay?: number }>(content);
-			return { success: true, delay: parsed.delay ?? 3 };
-		} catch {
-			return { success: true, delay: 3 };
-		}
+		return readCountdownDelay();
 	});
 
 	ipcMain.handle("set-countdown-delay", async (_, delay: number) => {
 		try {
-			await fs.writeFile(
-				COUNTDOWN_SETTINGS_FILE,
-				JSON.stringify({ delay }, null, 2),
-				"utf-8",
-			);
-			return { success: true };
+			return await writeCountdownDelay(delay);
 		} catch (error) {
 			console.error("Failed to save countdown delay:", error);
 			return { success: false, error: String(error) };

@@ -151,6 +151,20 @@ type UseScreenRecorderReturn = {
 	setCountdownDelay: (delay: number) => void;
 };
 
+type ApiRecordingStartOptions = {
+	microphoneEnabled?: boolean;
+	microphoneDeviceId?: string | null;
+	systemAudioEnabled?: boolean;
+};
+
+type ApiRecordingCommandResult = {
+	success: boolean;
+	recording?: boolean;
+	videoPath?: string;
+	webcamPath?: string | null;
+	error?: string;
+};
+
 function getErrorMessage(error: unknown) {
 	if (error instanceof Error && error.message) {
 		return error.message;
@@ -213,10 +227,23 @@ export function resolveBrowserCaptureCursorPolicy({
 export function shouldUseNativeWindowsCaptureForSource(
 	source: Pick<ProcessedDesktopSource, "id"> | null | undefined,
 ): boolean {
-	return (
-		source?.id?.startsWith("screen:") === true ||
-		source?.id?.startsWith("window:") === true
-	);
+	return source?.id?.startsWith("screen:") === true || source?.id?.startsWith("window:") === true;
+}
+
+export function getApiRecordingStartBlockReason({
+	recording,
+	startInFlight,
+}: {
+	recording: boolean;
+	startInFlight: boolean;
+}): string | null {
+	if (recording) {
+		return "Recording is already active";
+	}
+	if (startInFlight) {
+		return "Recording start is already in progress";
+	}
+	return null;
 }
 
 export function createProcessedMicrophoneConstraints(
@@ -375,8 +402,13 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 	);
 	const requestedBrowserMicrophoneProfile = useRef<string | null>(null);
 	const hideEditorOverlayCursorByDefault = useRef(false);
+	const apiStopResolver = useRef<((result: ApiRecordingCommandResult) => void) | null>(null);
 
 	const notifyRecordingFinalizationFailure = useCallback(async (message: string) => {
+		if (apiStopResolver.current) {
+			apiStopResolver.current({ success: false, error: message });
+			apiStopResolver.current = null;
+		}
 		setFinalizing(false);
 		toast.error(message, { duration: 10000 });
 	}, []);
@@ -706,6 +738,11 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				} catch (fallbackError) {
 					console.error("Failed to persist fallback video path:", fallbackError);
 				}
+			}
+
+			if (apiStopResolver.current) {
+				apiStopResolver.current({ success: true, videoPath, webcamPath });
+				apiStopResolver.current = null;
 			}
 
 			setFinalizing(false);
@@ -1355,9 +1392,17 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 		};
 	}, [cleanupCapturedMedia, recoverNativeRecordingSession]);
 
-	const startRecording = async () => {
-		if (startInFlight.current) {
-			return;
+	const startRecording = async (
+		apiOptions: ApiRecordingStartOptions = {},
+	): Promise<ApiRecordingCommandResult> => {
+		const mediaRecorderActive =
+			mediaRecorder.current !== null && mediaRecorder.current.state !== "inactive";
+		const blockReason = getApiRecordingStartBlockReason({
+			recording: recording || nativeScreenRecording.current || mediaRecorderActive,
+			startInFlight: startInFlight.current,
+		});
+		if (blockReason) {
+			return { success: false, error: blockReason };
 		}
 
 		let hudSourceSelectionActive = false;
@@ -1382,7 +1427,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				existingSource ?? (platform === "linux" ? LINUX_PORTAL_SOURCE : null);
 			if (!selectedSource) {
 				alert("Please select a source to record");
-				return;
+				return { success: false, error: "Please select a source to record" };
 			}
 			// Persist the synthetic Linux portal sentinel to main so that the
 			// setDisplayMediaRequestHandler can short-circuit getSources() and
@@ -1397,8 +1442,15 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 
 			const permissionsReady = await preparePermissions();
 			if (!permissionsReady) {
-				return;
+				return { success: false, error: "Recording permissions are not ready" };
 			}
+
+			const effectiveMicrophoneEnabled = apiOptions.microphoneEnabled ?? microphoneEnabled;
+			const effectiveMicrophoneDeviceId =
+				apiOptions.microphoneDeviceId === null
+					? undefined
+					: (apiOptions.microphoneDeviceId ?? microphoneDeviceId);
+			const effectiveSystemAudioEnabled = apiOptions.systemAudioEnabled ?? systemAudioEnabled;
 
 			recordingSessionTimestamp.current = Date.now();
 			resetRecordingClock(recordingSessionTimestamp.current);
@@ -1441,11 +1493,13 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			if (useNativeMacScreenCapture || useNativeWindowsCapture) {
 				// Resolve the selected mic label for native capture backends.
 				let micLabel: string | undefined;
-				if (microphoneEnabled) {
+				if (effectiveMicrophoneEnabled) {
 					try {
 						const devices = await navigator.mediaDevices.enumerateDevices();
 						const mic = devices.find(
-							(d) => d.deviceId === microphoneDeviceId && d.kind === "audioinput",
+							(d) =>
+								d.deviceId === effectiveMicrophoneDeviceId &&
+								d.kind === "audioinput",
 						);
 						micLabel = mic?.label || undefined;
 					} catch {
@@ -1456,9 +1510,9 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				const nativeResult = await window.electronAPI.startNativeScreenRecording(
 					selectedSource,
 					{
-						capturesSystemAudio: systemAudioEnabled,
-						capturesMicrophone: microphoneEnabled,
-						microphoneDeviceId,
+						capturesSystemAudio: effectiveSystemAudioEnabled,
+						capturesMicrophone: effectiveMicrophoneEnabled,
+						microphoneDeviceId: effectiveMicrophoneDeviceId,
 						microphoneLabel: micLabel,
 					},
 				);
@@ -1486,7 +1540,13 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 						setRecording(false);
 						cleanupCapturedMedia();
 						await stopWebcamRecorder();
-						return;
+						return {
+							success: false,
+							error:
+								nativeResult.error ??
+								nativeResult.message ??
+								"Failed to start native screen recording",
+						};
 					}
 				}
 
@@ -1504,12 +1564,12 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 
 					// When native mic capture is unavailable or explicitly bypassed,
 					// record mic via browser getUserMedia as a sidecar file.
-					if (nativeResult.microphoneFallbackRequired && microphoneEnabled) {
+					if (nativeResult.microphoneFallbackRequired && effectiveMicrophoneEnabled) {
 						void logNativeCaptureDiagnostics("start-browser-microphone-fallback");
 						console.info("Using browser microphone processing for this recording.");
 						try {
 							const microphoneConstraints = createProcessedMicrophoneConstraints(
-								microphoneDeviceId,
+								effectiveMicrophoneDeviceId,
 								browserMicrophoneProfile.current,
 							);
 							micFallbackRequestedConstraints.current = microphoneConstraints;
@@ -1577,7 +1637,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 						);
 					}
 
-					return;
+					return { success: true, recording: true };
 				}
 			}
 
@@ -1587,7 +1647,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			hideEditorOverlayCursorByDefault.current =
 				browserCursorPolicy.hideEditorOverlayCursorByDefault;
 
-			const wantsAudioCapture = microphoneEnabled || systemAudioEnabled;
+			const wantsAudioCapture = effectiveMicrophoneEnabled || effectiveSystemAudioEnabled;
 			const browserCaptureSource = await resolveBrowserCaptureSource(selectedSource);
 
 			if (
@@ -1646,7 +1706,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 						surfaceSwitching: "exclude",
 					});
 
-				if (systemAudioEnabled) {
+				if (effectiveSystemAudioEnabled) {
 					try {
 						screenMediaStream = useLinuxPortal
 							? await acquireLinuxPortalStream(true)
@@ -1693,11 +1753,11 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 
 				stream.current.addTrack(videoTrack);
 
-				if (microphoneEnabled) {
+				if (effectiveMicrophoneEnabled) {
 					try {
 						microphoneStream.current = await navigator.mediaDevices.getUserMedia(
 							createProcessedMicrophoneConstraints(
-								microphoneDeviceId,
+								effectiveMicrophoneDeviceId,
 								browserMicrophoneProfile.current,
 							),
 						);
@@ -1913,8 +1973,11 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			} catch (stateError) {
 				console.warn("Failed to notify main process that recording started:", stateError);
 			}
+			return { success: true, recording: true };
 		} catch (error) {
 			console.error("Failed to start recording:", error);
+			const errorMessage =
+				error instanceof Error ? error.message : "Failed to start recording";
 			alert(
 				error instanceof Error
 					? `Failed to start recording: ${error.message}`
@@ -1929,6 +1992,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				cleanupCapturedMedia();
 				await stopWebcamRecorder();
 			}
+			return { success: false, error: errorMessage };
 		} finally {
 			setHudSourceSelectionActive(false);
 			startInFlight.current = false;
@@ -2100,6 +2164,61 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 
 		startRecording();
 	};
+
+	const stopRecordingFromApi = useCallback(() => {
+		if (!recording && !nativeScreenRecording.current && !mediaRecorder.current) {
+			return Promise.resolve({
+				success: false,
+				error: "No recording is active",
+			} satisfies ApiRecordingCommandResult);
+		}
+
+		return new Promise<ApiRecordingCommandResult>((resolve) => {
+			apiStopResolver.current = resolve;
+			stopRecording.current();
+		});
+	}, [recording]);
+
+	const startRecordingFromApiRef = useRef(startRecording);
+	useEffect(() => {
+		startRecordingFromApiRef.current = startRecording;
+	});
+
+	useEffect(() => {
+		if (
+			typeof window.electronAPI?.onApiRecordingCommand !== "function" ||
+			typeof window.electronAPI?.completeApiRecordingCommand !== "function"
+		) {
+			return;
+		}
+
+		return window.electronAPI.onApiRecordingCommand((command) => {
+			void (async () => {
+				let result: ApiRecordingCommandResult;
+				try {
+					if (command.type === "start") {
+						result = await startRecordingFromApiRef.current(
+							command.config?.recording ?? {},
+						);
+					} else if (command.type === "stop") {
+						result = await stopRecordingFromApi();
+					} else {
+						result = {
+							success: false,
+							error: `Unsupported API command: ${command.type}`,
+						};
+					}
+				} catch (error) {
+					result = {
+						success: false,
+						error: error instanceof Error ? error.message : String(error),
+					};
+				}
+
+				await window.electronAPI.completeApiRecordingCommand(command.commandId, result);
+			})();
+		});
+	}, [stopRecordingFromApi]);
 
 	return {
 		recording,

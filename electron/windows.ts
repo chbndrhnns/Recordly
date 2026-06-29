@@ -725,8 +725,7 @@ export function hideUpdateToastWindow(): void {
 	updateToastWindow.hide();
 }
 
-function loadPackagedEditorWindow(win: BrowserWindow) {
-	const query = getEditorWindowQuery();
+function loadPackagedEditorWindow(win: BrowserWindow, query = getEditorWindowQuery()) {
 	const queryString = new URLSearchParams(query).toString();
 	const indexHtmlPath = path.join(RENDERER_DIST, "index.html");
 	const packagedRendererBaseUrl = getPackagedRendererBaseUrl();
@@ -823,7 +822,7 @@ function loadPackagedEditorWindow(win: BrowserWindow) {
 	});
 }
 
-export function createEditorWindow(): BrowserWindow {
+export function createEditorWindow(queryOverride?: Record<string, string>): BrowserWindow {
 	const perfStart = Date.now();
 	console.log("[PERF:MAIN] createEditorWindow: STARTED");
 	const isMac = process.platform === "darwin";
@@ -900,10 +899,10 @@ export function createEditorWindow(): BrowserWindow {
 	});
 
 	if (VITE_DEV_SERVER_URL) {
-		const query = new URLSearchParams(getEditorWindowQuery());
+		const query = new URLSearchParams(queryOverride ?? getEditorWindowQuery());
 		win.loadURL(`${VITE_DEV_SERVER_URL}?${query.toString()}`);
 	} else {
-		loadPackagedEditorWindow(win);
+		loadPackagedEditorWindow(win, queryOverride ?? getEditorWindowQuery());
 	}
 
 	return win;

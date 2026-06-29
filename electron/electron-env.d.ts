@@ -599,6 +599,29 @@ interface Window {
 		onCursorStateChanged: (
 			callback: (state: { cursorType: CursorTelemetryPoint["cursorType"] }) => void,
 		) => () => void;
+		onApiRecordingCommand: (
+			callback: (command: {
+				commandId: string;
+				type: "start" | "stop";
+				config?: {
+					recording?: {
+						microphoneEnabled?: boolean;
+						microphoneDeviceId?: string | null;
+						systemAudioEnabled?: boolean;
+					};
+				};
+			}) => void,
+		) => () => void;
+		completeApiRecordingCommand: (
+			commandId: string,
+			result: {
+				success: boolean;
+				videoPath?: string;
+				webcamPath?: string | null;
+				error?: string;
+				recording?: boolean;
+			},
+		) => Promise<{ success: boolean; error?: string }>;
 		openExternalUrl: (url: string) => Promise<{ success: boolean; error?: string }>;
 		getAccessibilityPermissionStatus: () => Promise<{
 			success: boolean;

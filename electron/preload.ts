@@ -620,6 +620,48 @@ contextBridge.exposeInMainWorld("electronAPI", {
 		ipcRenderer.on("cursor-state-changed", listener);
 		return () => ipcRenderer.removeListener("cursor-state-changed", listener);
 	},
+	onApiRecordingCommand: (
+		callback: (command: {
+			commandId: string;
+			type: "start" | "stop";
+			config?: {
+				recording?: {
+					microphoneEnabled?: boolean;
+					microphoneDeviceId?: string | null;
+					systemAudioEnabled?: boolean;
+				};
+			};
+		}) => void,
+	) => {
+		const listener = (
+			_event: Electron.IpcRendererEvent,
+			payload: {
+				commandId: string;
+				type: "start" | "stop";
+				config?: {
+					recording?: {
+						microphoneEnabled?: boolean;
+						microphoneDeviceId?: string | null;
+						systemAudioEnabled?: boolean;
+					};
+				};
+			},
+		) => callback(payload);
+		ipcRenderer.on("api-recording-command", listener);
+		return () => ipcRenderer.removeListener("api-recording-command", listener);
+	},
+	completeApiRecordingCommand: (
+		commandId: string,
+		result: {
+			success: boolean;
+			videoPath?: string;
+			webcamPath?: string | null;
+			error?: string;
+			recording?: boolean;
+		},
+	) => {
+		return ipcRenderer.invoke("api-recording-command-result", { commandId, result });
+	},
 	openExternalUrl: (url: string) => {
 		return ipcRenderer.invoke("open-external-url", url);
 	},

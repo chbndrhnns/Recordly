@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	createBrowserRecordingOptions,
 	createProcessedMicrophoneConstraints,
+	getApiRecordingStartBlockReason,
 	normalizeBrowserMicrophoneProfile,
 	resolveBrowserCaptureCursorPolicy,
 	shouldUseNativeWindowsCaptureForSource,
@@ -170,6 +171,35 @@ describe("shouldUseNativeWindowsCaptureForSource", () => {
 
 	it("keeps browser capture for non-desktop sources", () => {
 		expect(shouldUseNativeWindowsCaptureForSource({ id: "browser-tab:abc" })).toBe(false);
+	});
+});
+
+describe("getApiRecordingStartBlockReason", () => {
+	it("rejects API starts while a recording is already active", () => {
+		expect(
+			getApiRecordingStartBlockReason({
+				recording: true,
+				startInFlight: false,
+			}),
+		).toBe("Recording is already active");
+	});
+
+	it("rejects overlapping API start requests", () => {
+		expect(
+			getApiRecordingStartBlockReason({
+				recording: false,
+				startInFlight: true,
+			}),
+		).toBe("Recording start is already in progress");
+	});
+
+	it("allows API starts when no recording is active or starting", () => {
+		expect(
+			getApiRecordingStartBlockReason({
+				recording: false,
+				startInFlight: false,
+			}),
+		).toBeNull();
 	});
 });
 

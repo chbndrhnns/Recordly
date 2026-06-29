@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,6 +16,13 @@ import {
 	systemPreferences,
 	Tray,
 } from "electron";
+import { createRecordlyApiHandlers, getSmokeExportQueryForApiRequest } from "./api/appAdapter";
+import type { ApiExportRequest } from "./api/config";
+import { resolveApiModeConfig } from "./api/config";
+import { getApiSmokeExportResult } from "./api/exportResult";
+import { ensureApiHudWindow } from "./api/hudWindow";
+import { createApiRendererCommandBridge } from "./api/rendererCommandBridge";
+import { createRecordlyApiServer } from "./api/server";
 import { RECORDINGS_DIR } from "./appPaths";
 import { showCursor } from "./cursorHider";
 import { registerExtensionIpcHandlers } from "./extensions/extensionIpc";
@@ -25,6 +34,11 @@ import {
 	killWindowsCaptureProcess,
 	registerIpcHandlers,
 } from "./ipc/handlers";
+import { persistRecordingsDirectorySetting } from "./ipc/project/manager";
+import { writeCountdownDelay, writeRecordingPreferences } from "./ipc/register/settings";
+import { getApiDesktopSources } from "./ipc/register/sources";
+import { setSelectedSource } from "./ipc/state";
+import type { SelectedSource } from "./ipc/types";
 import { ensureMediaServer } from "./mediaServer";
 import { ensurePackagedRendererServer } from "./rendererServer";
 import type { UpdateToastPayload } from "./updater";
@@ -138,12 +152,18 @@ let sourceSelectorWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let trayContextMenu: Menu | null = null;
 let selectedSourceName = "";
+let apiRecordingActive = false;
 let editorHasUnsavedChanges = false;
 let isForceClosing = false;
 let isCreatingMainWindow = false;
 let isCreatingEditorWindow = false;
 let activeUpdateNotification: Notification | null = null;
 let activeUpdateNotificationKey: string | null = null;
+let recordlyApiServer: ReturnType<typeof createRecordlyApiServer> | null = null;
+const apiRecordingCommandBridge = createApiRendererCommandBridge({
+	commandChannel: "api-recording-command",
+	resultChannel: "api-recording-command-result",
+});
 const shouldEnforceSingleInstanceLock = !IS_DEV;
 const hasSingleInstanceLock = shouldEnforceSingleInstanceLock
 	? app.requestSingleInstanceLock()
@@ -848,6 +868,76 @@ function createSourceSelectorWindowWrapper() {
 	return sourceSelectorWindow;
 }
 
+function broadcastApiSelectedSourceChange(source: SelectedSource | null) {
+	for (const window of BrowserWindow.getAllWindows()) {
+		if (!window.isDestroyed()) {
+			window.webContents.send("selected-source-changed", source);
+		}
+	}
+}
+
+async function setApiRecordingsDirectory(directoryPath: string) {
+	const resolvedPath = path.resolve(directoryPath);
+	await fs.mkdir(resolvedPath, { recursive: true });
+	await fs.access(resolvedPath, fsConstants.W_OK);
+	await persistRecordingsDirectorySetting(resolvedPath);
+	return { success: true, path: resolvedPath };
+}
+
+function ensureHudWindowForApi() {
+	const hud = ensureApiHudWindow({
+		getHudOverlayWindow,
+		createHudOverlayWindow,
+	});
+	if (!mainWindow || mainWindow.isDestroyed()) {
+		mainWindow = hud;
+	}
+	return hud;
+}
+
+async function dispatchApiRecordingCommand(
+	payload: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+	const result = await apiRecordingCommandBridge.send(ensureHudWindowForApi(), payload);
+	if (!result.success) {
+		throw new Error(
+			typeof result.error === "string" ? result.error : "API recording command failed",
+		);
+	}
+	return result;
+}
+
+async function runApiSmokeExport(request: ApiExportRequest) {
+	if (!request.outputPath) {
+		throw new Error("API export requires outputPath");
+	}
+
+	const query = getSmokeExportQueryForApiRequest(request);
+	const exportWindow = createEditorWindow(query);
+	const outputPath = path.resolve(request.outputPath);
+
+	return await new Promise((resolve, reject) => {
+		const timeout = setTimeout(
+			() => {
+				if (!exportWindow.isDestroyed()) {
+					exportWindow.close();
+				}
+				reject(new Error("Timed out waiting for API export to finish"));
+			},
+			10 * 60 * 1000,
+		);
+
+		exportWindow.once("closed", async () => {
+			clearTimeout(timeout);
+			try {
+				resolve(await getApiSmokeExportResult({ outputPath }));
+			} catch (error) {
+				reject(error);
+			}
+		});
+	});
+}
+
 // On macOS, applications and their menu bar stay active until the user quits
 // explicitly with Cmd + Q.
 app.on("before-quit", () => {
@@ -855,6 +945,7 @@ app.on("before-quit", () => {
 	showCursor();
 	cleanupNativeVideoExportSessions();
 	void cleanupAllExportStreams();
+	void recordlyApiServer?.close();
 });
 
 app.on("window-all-closed", () => {
@@ -960,6 +1051,7 @@ app.whenReady().then(async () => {
 		() => mainWindow,
 		() => sourceSelectorWindow,
 		(recording: boolean, sourceName: string) => {
+			apiRecordingActive = recording;
 			selectedSourceName = sourceName;
 			setHudOverlayRecordingActive(recording);
 			if (!tray) createTray();
@@ -974,6 +1066,46 @@ app.whenReady().then(async () => {
 	);
 
 	registerExtensionIpcHandlers();
+
+	const apiModeConfig = resolveApiModeConfig({ argv: process.argv, env: process.env });
+	if (apiModeConfig.enabled) {
+		const apiToken = apiModeConfig.token ?? randomUUID();
+		if (!apiModeConfig.token) {
+			console.warn(`[api] RECORDLY_API_TOKEN was not set. Generated token: ${apiToken}`);
+		}
+
+		recordlyApiServer = createRecordlyApiServer({
+			token: apiToken,
+			handlers: createRecordlyApiHandlers({
+				getStatus: async () => ({
+					api: true,
+					recording: apiRecordingActive,
+					sourceName: selectedSourceName || null,
+				}),
+				listSources: getApiDesktopSources,
+				selectSource: async (source) => {
+					const selected = source as SelectedSource;
+					setSelectedSource(selected);
+					selectedSourceName = selected.name;
+					broadcastApiSelectedSourceChange(selected);
+					return selected;
+				},
+				saveRecordingPreferences: writeRecordingPreferences,
+				setCountdownDelay: writeCountdownDelay,
+				setRecordingsDirectory: setApiRecordingsDirectory,
+				startRecording: async (config) =>
+					dispatchApiRecordingCommand({ type: "start", config }),
+				stopRecording: async () => dispatchApiRecordingCommand({ type: "stop" }),
+				exportRecording: runApiSmokeExport,
+			}),
+		});
+
+		await recordlyApiServer.listen({
+			host: apiModeConfig.host,
+			port: apiModeConfig.port,
+		});
+		console.log(`[api] Recordly API listening on ${recordlyApiServer.url}`);
+	}
 
 	if (IS_SMOKE_EXPORT || process.env.RECORDLY_DEV_OPEN_RECORDING_INPUT) {
 		await logSmokeExportGpuDiagnostics();
