@@ -18,6 +18,27 @@ async function startTestServer(
 			exportRecording: vi.fn(async (request) => ({
 				outputPath: request.outputPath ?? "/tmp/export.mp4",
 			})),
+			getEditorZooms: vi.fn(async () => ({ zooms: [] })),
+			setEditorZooms: vi.fn(async (zooms) => ({ zooms })),
+			addEditorZoom: vi.fn(async (zoom) => ({ zoom })),
+			updateEditorZoom: vi.fn(async (id, patch) => ({ id, patch })),
+			deleteEditorZoom: vi.fn(async (id) => ({ id })),
+			suggestEditorZooms: vi.fn(async () => ({ success: true })),
+			getEditorZoomSettings: vi.fn(async () => ({ settings: {} })),
+			setEditorZoomSettings: vi.fn(async (settings) => ({ settings })),
+			getEditorCaptions: vi.fn(async () => ({ captions: [] })),
+			setEditorCaptions: vi.fn(async (captions) => ({ captions })),
+			addEditorCaption: vi.fn(async (caption) => ({ caption })),
+			updateEditorCaption: vi.fn(async (id, patch) => ({ id, patch })),
+			deleteEditorCaption: vi.fn(async (id) => ({ id })),
+			clearEditorCaptions: vi.fn(async () => ({ captions: [] })),
+			getEditorCaptionSettings: vi.fn(async () => ({ settings: {} })),
+			setEditorCaptionSettings: vi.fn(async (settings) => ({ settings })),
+			importEditorCaptions: vi.fn(async (captions) => ({ captions })),
+			exportEditorCaptions: vi.fn(async (format) => ({ format, content: "" })),
+			generateCaptions: vi.fn(async () => ({
+				cues: [{ id: "caption-1", startMs: 0, endMs: 1000, text: "Hello" }],
+			})),
 			...handlers,
 		},
 	});
@@ -150,6 +171,220 @@ describe("createRecordlyApiServer", () => {
 		expect(exportResponse.status).toBe(202);
 		expect(await readJson(exportResponse)).toMatchObject({
 			job: { kind: "export", status: "queued" },
+		});
+	});
+
+	it("serves and mutates editor zooms", async () => {
+		const setEditorZooms = vi.fn(async (zooms) => ({ zooms }));
+		const updateEditorZoom = vi.fn(async (id, patch) => ({ id, patch }));
+		const suggestEditorZooms = vi.fn(async () => ({ success: true }));
+		const server = await startTestServer({
+			getEditorZooms: vi.fn(async () => ({
+				zooms: [
+					{
+						id: "zoom-1",
+						startMs: 0,
+						endMs: 1000,
+						depth: 2,
+						focus: { cx: 0.5, cy: 0.5 },
+					},
+				],
+			})),
+			setEditorZooms,
+			updateEditorZoom,
+			suggestEditorZooms,
+		});
+
+		const listResponse = await fetch(`${server.url}/v1/editor/zooms`, {
+			headers: { authorization: "Bearer test-token" },
+		});
+		expect(listResponse.status).toBe(200);
+		expect(await readJson(listResponse)).toMatchObject({
+			zooms: [{ id: "zoom-1", depth: 2 }],
+		});
+
+		const putResponse = await fetch(`${server.url}/v1/editor/zooms`, {
+			method: "PUT",
+			headers: {
+				authorization: "Bearer test-token",
+				"content-type": "application/json",
+			},
+			body: JSON.stringify({
+				zooms: [
+					{
+						id: "zoom-2",
+						startMs: 500,
+						endMs: 1500,
+						depth: 3,
+						focus: { cx: 0.25, cy: 0.75 },
+						mode: "manual",
+					},
+				],
+			}),
+		});
+		expect(putResponse.status).toBe(200);
+		expect(setEditorZooms).toHaveBeenCalledWith([
+			{
+				id: "zoom-2",
+				startMs: 500,
+				endMs: 1500,
+				depth: 3,
+				focus: { cx: 0.25, cy: 0.75 },
+				mode: "manual",
+			},
+		]);
+
+		const patchResponse = await fetch(`${server.url}/v1/editor/zooms/zoom-2`, {
+			method: "PATCH",
+			headers: {
+				authorization: "Bearer test-token",
+				"content-type": "application/json",
+			},
+			body: JSON.stringify({ depth: 4 }),
+		});
+		expect(patchResponse.status).toBe(200);
+		expect(updateEditorZoom).toHaveBeenCalledWith("zoom-2", { depth: 4 });
+
+		const suggestResponse = await fetch(`${server.url}/v1/editor/zooms/suggest`, {
+			method: "POST",
+			headers: { authorization: "Bearer test-token" },
+		});
+		expect(suggestResponse.status).toBe(200);
+		expect(suggestEditorZooms).toHaveBeenCalled();
+	});
+
+	it("serves and mutates editor captions", async () => {
+		const setEditorCaptions = vi.fn(async (captions) => ({ captions }));
+		const addEditorCaption = vi.fn(async (caption) => ({ caption }));
+		const setEditorCaptionSettings = vi.fn(async (settings) => ({ settings }));
+		const server = await startTestServer({
+			setEditorCaptions,
+			addEditorCaption,
+			setEditorCaptionSettings,
+		});
+
+		const putResponse = await fetch(`${server.url}/v1/editor/captions`, {
+			method: "PUT",
+			headers: {
+				authorization: "Bearer test-token",
+				"content-type": "application/json",
+			},
+			body: JSON.stringify({
+				captions: [{ id: "caption-1", startMs: 0, endMs: 1200, text: "Hello" }],
+			}),
+		});
+		expect(putResponse.status).toBe(200);
+		expect(setEditorCaptions).toHaveBeenCalledWith([
+			{ id: "caption-1", startMs: 0, endMs: 1200, text: "Hello" },
+		]);
+
+		const addResponse = await fetch(`${server.url}/v1/editor/captions`, {
+			method: "POST",
+			headers: {
+				authorization: "Bearer test-token",
+				"content-type": "application/json",
+			},
+			body: JSON.stringify({ id: "caption-2", startMs: 1300, endMs: 1800, text: "There" }),
+		});
+		expect(addResponse.status).toBe(200);
+		expect(addEditorCaption).toHaveBeenCalledWith({
+			id: "caption-2",
+			startMs: 1300,
+			endMs: 1800,
+			text: "There",
+		});
+
+		const settingsResponse = await fetch(`${server.url}/v1/editor/caption-settings`, {
+			method: "PUT",
+			headers: {
+				authorization: "Bearer test-token",
+				"content-type": "application/json",
+			},
+			body: JSON.stringify({ enabled: true, language: "en", fontSize: 34 }),
+		});
+		expect(settingsResponse.status).toBe(200);
+		expect(setEditorCaptionSettings).toHaveBeenCalledWith({
+			enabled: true,
+			language: "en",
+			fontSize: 34,
+		});
+	});
+
+	it("imports and exports editor captions as text", async () => {
+		const importEditorCaptions = vi.fn(async (captions) => ({ captions }));
+		const exportEditorCaptions = vi.fn(async (format) => ({
+			format,
+			content: "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello",
+		}));
+		const server = await startTestServer({
+			importEditorCaptions,
+			exportEditorCaptions,
+		});
+
+		const importResponse = await fetch(`${server.url}/v1/editor/captions/import`, {
+			method: "POST",
+			headers: {
+				authorization: "Bearer test-token",
+				"content-type": "application/json",
+			},
+			body: JSON.stringify({
+				format: "srt",
+				content: "1\n00:00:00,000 --> 00:00:01,000\nHello",
+			}),
+		});
+		expect(importResponse.status).toBe(200);
+		expect(importEditorCaptions).toHaveBeenCalledWith([
+			{ id: "caption-1", startMs: 0, endMs: 1000, text: "Hello" },
+		]);
+
+		const exportResponse = await fetch(`${server.url}/v1/editor/captions/export?format=vtt`, {
+			headers: { authorization: "Bearer test-token" },
+		});
+		expect(exportResponse.status).toBe(200);
+		expect(exportEditorCaptions).toHaveBeenCalledWith("vtt");
+		expect(await readJson(exportResponse)).toMatchObject({
+			format: "vtt",
+			content: expect.stringContaining("WEBVTT"),
+		});
+	});
+
+	it("runs caption generation requests as jobs", async () => {
+		const generateCaptions = vi.fn(async () => ({
+			cues: [{ id: "caption-1", startMs: 0, endMs: 1000, text: "Hello" }],
+		}));
+		const server = await startTestServer({ generateCaptions });
+
+		const response = await fetch(`${server.url}/v1/captions/generate`, {
+			method: "POST",
+			headers: {
+				authorization: "Bearer test-token",
+				"content-type": "application/json",
+			},
+			body: JSON.stringify({
+				videoPath: "/tmp/input.mp4",
+				whisperModelPath: "/tmp/model.bin",
+				applyToEditor: true,
+			}),
+		});
+
+		expect(response.status).toBe(202);
+		const body = await readJson(response);
+		expect(body).toMatchObject({
+			job: { kind: "captions.generate", status: "queued" },
+		});
+
+		await vi.waitFor(async () => {
+			const jobResponse = await fetch(`${server.url}/v1/jobs/${body.job.id}`, {
+				headers: { authorization: "Bearer test-token" },
+			});
+			expect(await readJson(jobResponse)).toMatchObject({
+				job: { status: "succeeded", result: { cues: [{ text: "Hello" }] } },
+			});
+		});
+		expect(generateCaptions).toHaveBeenCalledWith({
+			videoPath: "/tmp/input.mp4",
+			whisperModelPath: "/tmp/model.bin",
+			applyToEditor: true,
 		});
 	});
 });

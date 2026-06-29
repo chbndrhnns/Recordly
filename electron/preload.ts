@@ -662,6 +662,30 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	) => {
 		return ipcRenderer.invoke("api-recording-command-result", { commandId, result });
 	},
+	onApiEditorCommand: (
+		callback: (command: { commandId: string; type: string; [key: string]: unknown }) => void,
+	) => {
+		const listener = (
+			_event: Electron.IpcRendererEvent,
+			payload: {
+				commandId: string;
+				type: string;
+				[key: string]: unknown;
+			},
+		) => callback(payload);
+		ipcRenderer.on("api-editor-command", listener);
+		return () => ipcRenderer.removeListener("api-editor-command", listener);
+	},
+	completeApiEditorCommand: (
+		commandId: string,
+		result: {
+			success: boolean;
+			error?: string;
+			[key: string]: unknown;
+		},
+	) => {
+		return ipcRenderer.invoke("api-editor-command-result", { commandId, result });
+	},
 	openExternalUrl: (url: string) => {
 		return ipcRenderer.invoke("open-external-url", url);
 	},

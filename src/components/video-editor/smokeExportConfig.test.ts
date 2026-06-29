@@ -23,6 +23,7 @@ describe("getSmokeExportConfig", () => {
 			projectPath: null,
 			quality: undefined,
 			fps: undefined,
+			includeCaptionSidecar: false,
 		});
 	});
 
@@ -45,7 +46,8 @@ describe("getSmokeExportConfig", () => {
 				"&smokeMaxPendingFrames=10" +
 				"&smokeProject=/tmp/project.recordly" +
 				"&smokeQuality=source" +
-				"&smokeFps=60",
+				"&smokeFps=60" +
+				"&smokeCaptionSidecar=1",
 		);
 
 		expect(config).toEqual({
@@ -67,6 +69,7 @@ describe("getSmokeExportConfig", () => {
 			projectPath: "/tmp/project.recordly",
 			quality: "source",
 			fps: 60,
+			includeCaptionSidecar: true,
 		});
 	});
 
@@ -109,9 +112,7 @@ describe("getSmokeExportConfig", () => {
 describe("getDevOpenRecordingConfig", () => {
 	it("reads dev-open paths independently from smoke export", () => {
 		expect(
-			getDevOpenRecordingConfig(
-				"?devOpenInput=/tmp/input.mp4&devOpenWebcam=/tmp/webcam.mp4",
-			),
+			getDevOpenRecordingConfig("?devOpenInput=/tmp/input.mp4&devOpenWebcam=/tmp/webcam.mp4"),
 		).toEqual({
 			inputPath: "/tmp/input.mp4",
 			webcamInputPath: "/tmp/webcam.mp4",

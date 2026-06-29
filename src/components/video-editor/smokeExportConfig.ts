@@ -1,11 +1,11 @@
 import {
-	isValidMp4FrameRate,
 	type ExportBackendPreference,
 	type ExportEncodingMode,
 	type ExportMp4FrameRate,
 	type ExportPipelineModel,
 	type ExportQuality,
 	type ExportRenderBackend,
+	isValidMp4FrameRate,
 } from "@/lib/exporter/types";
 
 export type SmokeExportConfig = {
@@ -27,6 +27,7 @@ export type SmokeExportConfig = {
 	projectPath?: string | null;
 	quality?: ExportQuality;
 	fps?: ExportMp4FrameRate;
+	includeCaptionSidecar: boolean;
 };
 
 export type DevOpenRecordingConfig = {
@@ -110,15 +111,22 @@ export function getSmokeExportConfig(search: string): SmokeExportConfig {
 					: enabled && params.get("smokeBackendPreference") === "breeze"
 						? "breeze"
 						: undefined,
-		renderBackend: enabled ? parseSmokeRenderBackend(params.get("smokeRenderBackend")) : undefined,
-		maxEncodeQueue: enabled ? parseSmokeExportNumber(params.get("smokeMaxEncodeQueue")) : undefined,
-		maxDecodeQueue: enabled ? parseSmokeExportNumber(params.get("smokeMaxDecodeQueue")) : undefined,
+		renderBackend: enabled
+			? parseSmokeRenderBackend(params.get("smokeRenderBackend"))
+			: undefined,
+		maxEncodeQueue: enabled
+			? parseSmokeExportNumber(params.get("smokeMaxEncodeQueue"))
+			: undefined,
+		maxDecodeQueue: enabled
+			? parseSmokeExportNumber(params.get("smokeMaxDecodeQueue"))
+			: undefined,
 		maxPendingFrames: enabled
 			? parseSmokeExportNumber(params.get("smokeMaxPendingFrames"))
 			: undefined,
 		projectPath: enabled ? params.get("smokeProject") : null,
 		quality: enabled ? parseSmokeExportQuality(params.get("smokeQuality")) : undefined,
 		fps: enabled ? parseSmokeExportFps(params.get("smokeFps")) : undefined,
+		includeCaptionSidecar: enabled ? params.get("smokeCaptionSidecar") === "1" : false,
 	};
 }
 

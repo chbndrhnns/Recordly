@@ -27,6 +27,7 @@ import { RECORDINGS_DIR } from "./appPaths";
 import { showCursor } from "./cursorHider";
 import { registerExtensionIpcHandlers } from "./extensions/extensionIpc";
 import { getGpuSwitches } from "./gpuSwitches";
+import { generateAutoCaptionsFromVideo } from "./ipc/captions/generate";
 import {
 	cleanupAllExportStreams,
 	cleanupNativeVideoExportSessions,
@@ -163,6 +164,10 @@ let recordlyApiServer: ReturnType<typeof createRecordlyApiServer> | null = null;
 const apiRecordingCommandBridge = createApiRendererCommandBridge({
 	commandChannel: "api-recording-command",
 	resultChannel: "api-recording-command-result",
+});
+const apiEditorCommandBridge = createApiRendererCommandBridge({
+	commandChannel: "api-editor-command",
+	resultChannel: "api-editor-command-result",
 });
 const shouldEnforceSingleInstanceLock = !IS_DEV;
 const hasSingleInstanceLock = shouldEnforceSingleInstanceLock
@@ -907,6 +912,18 @@ async function dispatchApiRecordingCommand(
 	return result;
 }
 
+async function dispatchApiEditorCommand(
+	payload: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+	const result = await apiEditorCommandBridge.send(createEditorWindowWrapper(), payload);
+	if (!result.success) {
+		throw new Error(
+			typeof result.error === "string" ? result.error : "API editor command failed",
+		);
+	}
+	return result;
+}
+
 async function runApiSmokeExport(request: ApiExportRequest) {
 	if (!request.outputPath) {
 		throw new Error("API export requires outputPath");
@@ -1097,6 +1114,8 @@ app.whenReady().then(async () => {
 					dispatchApiRecordingCommand({ type: "start", config }),
 				stopRecording: async () => dispatchApiRecordingCommand({ type: "stop" }),
 				exportRecording: runApiSmokeExport,
+				dispatchEditorCommand: dispatchApiEditorCommand,
+				generateCaptions: async (request) => generateAutoCaptionsFromVideo(request),
 			}),
 		});
 

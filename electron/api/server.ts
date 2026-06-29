@@ -1,11 +1,34 @@
 import http from "node:http";
 import { URL } from "node:url";
 import {
+	type ApiCaptionGenerateRequest,
+	type ApiCaptionTextFormat,
+	normalizeApiCaptionExportFormat,
+	normalizeApiCaptionGeneratePayload,
+	normalizeApiCaptionImportPayload,
+} from "./captionText";
+import {
 	type ApiConfig,
 	type ApiExportRequest,
 	normalizeApiConfigPayload,
 	normalizeApiExportRequest,
 } from "./config";
+import {
+	type ApiCaptionCue,
+	type ApiCaptionCuePatch,
+	type ApiCaptionSettings,
+	type ApiZoomRegion,
+	type ApiZoomRegionPatch,
+	type ApiZoomSettings,
+	normalizeApiCaptionCueListPayload,
+	normalizeApiCaptionCuePatchPayload,
+	normalizeApiCaptionCuePayload,
+	normalizeApiCaptionSettingsPayload,
+	normalizeApiZoomRegionListPayload,
+	normalizeApiZoomRegionPatchPayload,
+	normalizeApiZoomRegionPayload,
+	normalizeApiZoomSettingsPayload,
+} from "./editorState";
 import { type ApiJobStore, createApiJobStore } from "./jobStore";
 
 type ListenOptions = {
@@ -20,6 +43,25 @@ export type RecordlyApiHandlers = {
 	startRecording: (request?: unknown) => Promise<unknown>;
 	stopRecording: () => Promise<unknown>;
 	exportRecording: (request: ApiExportRequest) => Promise<unknown>;
+	getEditorZooms: () => Promise<unknown>;
+	setEditorZooms: (zooms: ApiZoomRegion[]) => Promise<unknown>;
+	addEditorZoom: (zoom: ApiZoomRegion) => Promise<unknown>;
+	updateEditorZoom: (id: string, patch: ApiZoomRegionPatch) => Promise<unknown>;
+	deleteEditorZoom: (id: string) => Promise<unknown>;
+	suggestEditorZooms: () => Promise<unknown>;
+	getEditorZoomSettings: () => Promise<unknown>;
+	setEditorZoomSettings: (settings: ApiZoomSettings) => Promise<unknown>;
+	getEditorCaptions: () => Promise<unknown>;
+	setEditorCaptions: (captions: ApiCaptionCue[]) => Promise<unknown>;
+	addEditorCaption: (caption: ApiCaptionCue) => Promise<unknown>;
+	updateEditorCaption: (id: string, patch: ApiCaptionCuePatch) => Promise<unknown>;
+	deleteEditorCaption: (id: string) => Promise<unknown>;
+	clearEditorCaptions: () => Promise<unknown>;
+	getEditorCaptionSettings: () => Promise<unknown>;
+	setEditorCaptionSettings: (settings: ApiCaptionSettings) => Promise<unknown>;
+	importEditorCaptions: (captions: ApiCaptionCue[]) => Promise<unknown>;
+	exportEditorCaptions: (format: ApiCaptionTextFormat) => Promise<unknown>;
+	generateCaptions: (request: ApiCaptionGenerateRequest) => Promise<unknown>;
 };
 
 export type RecordlyApiServerOptions = {
@@ -63,6 +105,14 @@ function isAuthorized(token: string | null, request: http.IncomingMessage) {
 		return true;
 	}
 	return request.headers.authorization === `Bearer ${token}`;
+}
+
+function decodePathId(value: string | undefined): string {
+	const id = decodeURIComponent(value ?? "").trim();
+	if (!id) {
+		throw new Error("id must not be empty");
+	}
+	return id;
 }
 
 export function createRecordlyApiServer({
@@ -147,6 +197,208 @@ export function createRecordlyApiServer({
 					return;
 				}
 				const job = runJob("export", () => handlers.exportRecording(normalized.config));
+				jsonResponse(response, 202, { job });
+				return;
+			}
+
+			if (method === "GET" && parsedUrl.pathname === "/v1/editor/zooms") {
+				jsonResponse(response, 200, await handlers.getEditorZooms());
+				return;
+			}
+
+			if (method === "PUT" && parsedUrl.pathname === "/v1/editor/zooms") {
+				const body = await readBody(request);
+				const normalized = normalizeApiZoomRegionListPayload(body);
+				if (!normalized.success) {
+					jsonResponse(response, normalized.status, { error: normalized.error });
+					return;
+				}
+				jsonResponse(response, 200, await handlers.setEditorZooms(normalized.config.zooms));
+				return;
+			}
+
+			if (method === "POST" && parsedUrl.pathname === "/v1/editor/zooms") {
+				const body = await readBody(request);
+				const normalized = normalizeApiZoomRegionPayload(body);
+				if (!normalized.success) {
+					jsonResponse(response, normalized.status, { error: normalized.error });
+					return;
+				}
+				jsonResponse(response, 200, await handlers.addEditorZoom(normalized.config));
+				return;
+			}
+
+			if (method === "POST" && parsedUrl.pathname === "/v1/editor/zooms/suggest") {
+				jsonResponse(response, 200, await handlers.suggestEditorZooms());
+				return;
+			}
+
+			const zoomMatch = parsedUrl.pathname.match(/^\/v1\/editor\/zooms\/([^/]+)$/);
+			if (zoomMatch && method === "PATCH") {
+				const body = await readBody(request);
+				const normalized = normalizeApiZoomRegionPatchPayload(body);
+				if (!normalized.success) {
+					jsonResponse(response, normalized.status, { error: normalized.error });
+					return;
+				}
+				jsonResponse(
+					response,
+					200,
+					await handlers.updateEditorZoom(decodePathId(zoomMatch[1]), normalized.config),
+				);
+				return;
+			}
+
+			if (zoomMatch && method === "DELETE") {
+				jsonResponse(
+					response,
+					200,
+					await handlers.deleteEditorZoom(decodePathId(zoomMatch[1])),
+				);
+				return;
+			}
+
+			if (method === "GET" && parsedUrl.pathname === "/v1/editor/zoom-settings") {
+				jsonResponse(response, 200, await handlers.getEditorZoomSettings());
+				return;
+			}
+
+			if (method === "PUT" && parsedUrl.pathname === "/v1/editor/zoom-settings") {
+				const body = await readBody(request);
+				const normalized = normalizeApiZoomSettingsPayload(body);
+				if (!normalized.success) {
+					jsonResponse(response, normalized.status, { error: normalized.error });
+					return;
+				}
+				jsonResponse(
+					response,
+					200,
+					await handlers.setEditorZoomSettings(normalized.config),
+				);
+				return;
+			}
+
+			if (method === "GET" && parsedUrl.pathname === "/v1/editor/captions") {
+				jsonResponse(response, 200, await handlers.getEditorCaptions());
+				return;
+			}
+
+			if (method === "PUT" && parsedUrl.pathname === "/v1/editor/captions") {
+				const body = await readBody(request);
+				const normalized = normalizeApiCaptionCueListPayload(body);
+				if (!normalized.success) {
+					jsonResponse(response, normalized.status, { error: normalized.error });
+					return;
+				}
+				jsonResponse(
+					response,
+					200,
+					await handlers.setEditorCaptions(normalized.config.captions),
+				);
+				return;
+			}
+
+			if (method === "POST" && parsedUrl.pathname === "/v1/editor/captions") {
+				const body = await readBody(request);
+				const normalized = normalizeApiCaptionCuePayload(body);
+				if (!normalized.success) {
+					jsonResponse(response, normalized.status, { error: normalized.error });
+					return;
+				}
+				jsonResponse(response, 200, await handlers.addEditorCaption(normalized.config));
+				return;
+			}
+
+			if (method === "DELETE" && parsedUrl.pathname === "/v1/editor/captions") {
+				jsonResponse(response, 200, await handlers.clearEditorCaptions());
+				return;
+			}
+
+			if (method === "POST" && parsedUrl.pathname === "/v1/editor/captions/import") {
+				const body = await readBody(request);
+				const normalized = normalizeApiCaptionImportPayload(body);
+				if (!normalized.success) {
+					jsonResponse(response, normalized.status, { error: normalized.error });
+					return;
+				}
+				jsonResponse(
+					response,
+					200,
+					await handlers.importEditorCaptions(normalized.config.captions),
+				);
+				return;
+			}
+
+			if (method === "GET" && parsedUrl.pathname === "/v1/editor/captions/export") {
+				const normalized = normalizeApiCaptionExportFormat(
+					parsedUrl.searchParams.get("format"),
+				);
+				if (!normalized.success) {
+					jsonResponse(response, normalized.status, { error: normalized.error });
+					return;
+				}
+				jsonResponse(response, 200, await handlers.exportEditorCaptions(normalized.config));
+				return;
+			}
+
+			const captionMatch = parsedUrl.pathname.match(/^\/v1\/editor\/captions\/([^/]+)$/);
+			if (captionMatch && method === "PATCH") {
+				const body = await readBody(request);
+				const normalized = normalizeApiCaptionCuePatchPayload(body);
+				if (!normalized.success) {
+					jsonResponse(response, normalized.status, { error: normalized.error });
+					return;
+				}
+				jsonResponse(
+					response,
+					200,
+					await handlers.updateEditorCaption(
+						decodePathId(captionMatch[1]),
+						normalized.config,
+					),
+				);
+				return;
+			}
+
+			if (captionMatch && method === "DELETE") {
+				jsonResponse(
+					response,
+					200,
+					await handlers.deleteEditorCaption(decodePathId(captionMatch[1])),
+				);
+				return;
+			}
+
+			if (method === "GET" && parsedUrl.pathname === "/v1/editor/caption-settings") {
+				jsonResponse(response, 200, await handlers.getEditorCaptionSettings());
+				return;
+			}
+
+			if (method === "PUT" && parsedUrl.pathname === "/v1/editor/caption-settings") {
+				const body = await readBody(request);
+				const normalized = normalizeApiCaptionSettingsPayload(body);
+				if (!normalized.success) {
+					jsonResponse(response, normalized.status, { error: normalized.error });
+					return;
+				}
+				jsonResponse(
+					response,
+					200,
+					await handlers.setEditorCaptionSettings(normalized.config),
+				);
+				return;
+			}
+
+			if (method === "POST" && parsedUrl.pathname === "/v1/captions/generate") {
+				const body = await readBody(request);
+				const normalized = normalizeApiCaptionGeneratePayload(body);
+				if (!normalized.success) {
+					jsonResponse(response, normalized.status, { error: normalized.error });
+					return;
+				}
+				const job = runJob("captions.generate", () =>
+					handlers.generateCaptions(normalized.config),
+				);
 				jsonResponse(response, 202, { job });
 				return;
 			}

@@ -16,6 +16,10 @@ function createDeps(overrides: Partial<Parameters<typeof createRecordlyApiHandle
 		startRecording: vi.fn(async () => ({ recording: true })),
 		stopRecording: vi.fn(async () => ({ videoPath: "/tmp/recording.mp4" })),
 		exportRecording: vi.fn(async () => ({ outputPath: "/tmp/export.mp4" })),
+		dispatchEditorCommand: vi.fn(async (payload) => ({ success: true, payload })),
+		generateCaptions: vi.fn(async () => ({
+			cues: [{ id: "caption-1", startMs: 0, endMs: 1000, text: "Hello" }],
+		})),
 		...overrides,
 	};
 }
@@ -30,6 +34,7 @@ describe("getSmokeExportQueryForApiRequest", () => {
 				encodingMode: "quality",
 				quality: "source",
 				fps: 60,
+				includeCaptionSidecar: true,
 			}),
 		).toEqual({
 			windowType: "editor",
@@ -40,6 +45,7 @@ describe("getSmokeExportQueryForApiRequest", () => {
 			smokeEncodingMode: "quality",
 			smokeQuality: "source",
 			smokeFps: "60",
+			smokeCaptionSidecar: "1",
 		});
 	});
 });
@@ -160,6 +166,109 @@ describe("createRecordlyApiHandlers", () => {
 			encodingMode: "quality",
 			quality: "good",
 			fps: 60,
+		});
+	});
+
+	it("dispatches editor zoom and caption commands to the renderer", async () => {
+		const dispatchEditorCommand = vi.fn(async (payload) => ({ success: true, payload }));
+		const handlers = createRecordlyApiHandlers(createDeps({ dispatchEditorCommand }));
+
+		await handlers.setEditorZooms([
+			{
+				id: "zoom-1",
+				startMs: 0,
+				endMs: 1000,
+				depth: 2,
+				focus: { cx: 0.5, cy: 0.5 },
+			},
+		]);
+		await handlers.updateEditorCaption("caption-1", { text: "Updated" });
+		await handlers.setEditorCaptionSettings({ enabled: true, fontSize: 36 });
+		await handlers.addEditorCaption({
+			id: "caption-2",
+			startMs: 1000,
+			endMs: 2000,
+			text: "There",
+		});
+		await handlers.suggestEditorZooms();
+
+		expect(dispatchEditorCommand).toHaveBeenNthCalledWith(1, {
+			type: "set-zooms",
+			zooms: [
+				{
+					id: "zoom-1",
+					startMs: 0,
+					endMs: 1000,
+					depth: 2,
+					focus: { cx: 0.5, cy: 0.5 },
+				},
+			],
+		});
+		expect(dispatchEditorCommand).toHaveBeenNthCalledWith(2, {
+			type: "update-caption",
+			id: "caption-1",
+			patch: { text: "Updated" },
+		});
+		expect(dispatchEditorCommand).toHaveBeenNthCalledWith(3, {
+			type: "set-caption-settings",
+			settings: { enabled: true, fontSize: 36 },
+		});
+		expect(dispatchEditorCommand).toHaveBeenNthCalledWith(4, {
+			type: "add-caption",
+			caption: {
+				id: "caption-2",
+				startMs: 1000,
+				endMs: 2000,
+				text: "There",
+			},
+		});
+		expect(dispatchEditorCommand).toHaveBeenNthCalledWith(5, {
+			type: "suggest-zooms",
+		});
+	});
+
+	it("imports, exports, and generates captions through editor commands", async () => {
+		const dispatchEditorCommand = vi.fn(async (payload) => {
+			if (payload.type === "get-captions") {
+				return {
+					success: true,
+					captions: [{ id: "caption-1", startMs: 0, endMs: 1000, text: "Hello" }],
+				};
+			}
+			return { success: true, payload };
+		});
+		const generateCaptions = vi.fn(async () => ({
+			cues: [{ id: "caption-2", startMs: 1000, endMs: 2000, text: "Generated" }],
+		}));
+		const handlers = createRecordlyApiHandlers(
+			createDeps({ dispatchEditorCommand, generateCaptions }),
+		);
+
+		await handlers.importEditorCaptions([
+			{ id: "caption-1", startMs: 0, endMs: 1000, text: "Hello" },
+		]);
+		await expect(handlers.exportEditorCaptions("srt")).resolves.toMatchObject({
+			format: "srt",
+			content: expect.stringContaining("Hello"),
+		});
+		await handlers.generateCaptions({
+			videoPath: "/tmp/input.mp4",
+			whisperModelPath: "/tmp/model.bin",
+			applyToEditor: true,
+		});
+
+		expect(dispatchEditorCommand).toHaveBeenCalledWith({
+			type: "set-captions",
+			captions: [{ id: "caption-1", startMs: 0, endMs: 1000, text: "Hello" }],
+		});
+		expect(generateCaptions).toHaveBeenCalledWith({
+			videoPath: "/tmp/input.mp4",
+			whisperModelPath: "/tmp/model.bin",
+			applyToEditor: true,
+		});
+		expect(dispatchEditorCommand).toHaveBeenCalledWith({
+			type: "set-captions",
+			captions: [{ id: "caption-2", startMs: 1000, endMs: 2000, text: "Generated" }],
 		});
 	});
 });

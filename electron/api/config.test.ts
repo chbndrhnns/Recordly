@@ -51,6 +51,7 @@ describe("normalizeApiConfigPayload", () => {
 				encodingMode: "balanced",
 				quality: "good",
 				fps: 60,
+				includeCaptionSidecar: true,
 			},
 		});
 
@@ -70,6 +71,7 @@ describe("normalizeApiConfigPayload", () => {
 					encodingMode: "balanced",
 					quality: "good",
 					fps: 60,
+					includeCaptionSidecar: true,
 				},
 			},
 		});

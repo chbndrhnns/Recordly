@@ -18,6 +18,7 @@ export type ApiExportConfig = {
 	encodingMode?: "fast" | "balanced" | "quality";
 	quality?: "medium" | "good" | "high" | "source";
 	fps?: 24 | 30 | 60;
+	includeCaptionSidecar?: boolean;
 };
 
 export type ApiConfig = {
@@ -200,6 +201,7 @@ function normalizeExportConfig(value: unknown): ApiExportConfig {
 		}
 		config.fps = value.fps;
 	}
+	normalizeOptionalBoolean(config as Record<string, unknown>, value, "includeCaptionSidecar");
 	return config;
 }
 

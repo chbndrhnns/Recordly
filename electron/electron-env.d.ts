@@ -622,6 +622,21 @@ interface Window {
 				recording?: boolean;
 			},
 		) => Promise<{ success: boolean; error?: string }>;
+		onApiEditorCommand: (
+			callback: (command: {
+				commandId: string;
+				type: string;
+				[key: string]: unknown;
+			}) => void,
+		) => () => void;
+		completeApiEditorCommand: (
+			commandId: string,
+			result: {
+				success: boolean;
+				error?: string;
+				[key: string]: unknown;
+			},
+		) => Promise<{ success: boolean; error?: string }>;
 		openExternalUrl: (url: string) => Promise<{ success: boolean; error?: string }>;
 		getAccessibilityPermissionStatus: () => Promise<{
 			success: boolean;

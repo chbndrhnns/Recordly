@@ -116,10 +116,16 @@ const PhSettings = (props: { className?: string; weight?: "fill" | "regular" }) 
 
 import type { SourceAudioTrackSettings } from "@/components/video-editor/audio/audioTypes";
 import { extensionHost } from "@/lib/extensions";
+import {
+	type ApiEditorCommand,
+	type ApiEditorCommandState,
+	applyApiEditorCommand,
+} from "./apiEditorCommands";
 import { useVideoEditorAudio } from "./audio/useVideoEditorAudio";
 import { resolveAutoCaptionSourcePath } from "./autoCaptionSource";
-import { type CaptionEditTarget, updateCaptionCuesForEditedTarget } from "./captionEditing";
 import { CropControl } from "./CropControl";
+import { type CaptionEditTarget, updateCaptionCuesForEditedTarget } from "./captionEditing";
+import { buildCaptionSidecarPayload } from "./captionSidecarPayload";
 import { ExportSettingsMenu } from "./ExportSettingsMenu";
 import ExtensionManager from "./ExtensionManager";
 import {
@@ -399,9 +405,8 @@ export default function VideoEditor() {
 	const [projectSaveDialogDraft, setProjectSaveDialogDraft] = useState("");
 	const [isSavingProjectDialog, setIsSavingProjectDialog] = useState(false);
 	const [unsavedChangesDialogOpen, setUnsavedChangesDialogOpen] = useState(false);
-	const [unsavedChangesDialogActionLabel, setUnsavedChangesDialogActionLabel] = useState(
-		"continue",
-	);
+	const [unsavedChangesDialogActionLabel, setUnsavedChangesDialogActionLabel] =
+		useState("continue");
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
 	const [isPlaying, setIsPlaying] = useState(false);
@@ -625,32 +630,11 @@ export default function VideoEditor() {
 	const [gifSizePreset, setGifSizePreset] = useState<GifSizePreset>(
 		initialEditorPreferences.gifSizePreset,
 	);
-	const hasCaptionsForSidecar = autoCaptionSettings.enabled && autoCaptions.length > 0;
-	const captionSidecarCues = useMemo(
-		() =>
-			autoCaptions
-				.filter(
-					(cue) =>
-						Number.isFinite(cue.startMs) &&
-						Number.isFinite(cue.endMs) &&
-						cue.endMs > cue.startMs &&
-						typeof cue.text === "string" &&
-						cue.text.trim().length > 0,
-				)
-				.map((cue) => ({
-					startMs: cue.startMs,
-					endMs: cue.endMs,
-					text: cue.text,
-				})),
-		[autoCaptions],
+	const captionSidecarPayload = useMemo(
+		() => buildCaptionSidecarPayload(autoCaptions, autoCaptionSettings),
+		[autoCaptions, autoCaptionSettings],
 	);
-	const captionSidecarPayload =
-		hasCaptionsForSidecar && captionSidecarCues.length > 0 && includeCaptionSidecar
-			? {
-					format: "both" as const,
-					cues: captionSidecarCues,
-				}
-			: undefined;
+	const hasCaptionsForSidecar = Boolean(captionSidecarPayload);
 	const [exportedFilePath, setExportedFilePath] = useState<string | undefined>(undefined);
 	const [hasPendingExportSave, setHasPendingExportSave] = useState(false);
 	const [lastSavedSnapshot, setLastSavedSnapshot] = useState<EditorProjectData | null>(null);
@@ -693,6 +677,26 @@ export default function VideoEditor() {
 	const pendingUnsavedChangesDialogRef = useRef<PendingUnsavedChangesDialog | null>(null);
 	const projectSaveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
 	const smokeExportReadyStateRef = useRef<Record<string, unknown>>({});
+	const apiEditorCommandStateRef = useRef<ApiEditorCommandState>({
+		zoomRegions,
+		zoomSettings: {
+			connectZooms,
+			zoomSmoothness,
+			zoomMotionBlur,
+			zoomTemporalMotionBlur,
+			zoomInDurationMs,
+			zoomInOverlapMs,
+			zoomOutDurationMs,
+			connectedZoomGapMs,
+			connectedZoomDurationMs,
+			zoomInEasing,
+			zoomOutEasing,
+			connectedZoomEasing,
+			zoomClassicMode,
+		},
+		autoCaptions,
+		autoCaptionSettings,
+	});
 	const [historyVersion, setHistoryVersion] = useState(0);
 	const timelineRef = useRef<TimelineEditorHandle>(null);
 
@@ -702,6 +706,122 @@ export default function VideoEditor() {
 		const secs = Math.floor(seconds % 60);
 		return `${mins}:${secs.toString().padStart(2, "0")}`;
 	}
+
+	useEffect(() => {
+		apiEditorCommandStateRef.current = {
+			zoomRegions,
+			zoomSettings: {
+				connectZooms,
+				zoomSmoothness,
+				zoomMotionBlur,
+				zoomTemporalMotionBlur,
+				zoomInDurationMs,
+				zoomInOverlapMs,
+				zoomOutDurationMs,
+				connectedZoomGapMs,
+				connectedZoomDurationMs,
+				zoomInEasing,
+				zoomOutEasing,
+				connectedZoomEasing,
+				zoomClassicMode,
+			},
+			autoCaptions,
+			autoCaptionSettings,
+		};
+	}, [
+		zoomRegions,
+		connectZooms,
+		zoomSmoothness,
+		zoomMotionBlur,
+		zoomTemporalMotionBlur,
+		zoomInDurationMs,
+		zoomInOverlapMs,
+		zoomOutDurationMs,
+		connectedZoomGapMs,
+		connectedZoomDurationMs,
+		zoomInEasing,
+		zoomOutEasing,
+		connectedZoomEasing,
+		zoomClassicMode,
+		autoCaptions,
+		autoCaptionSettings,
+	]);
+
+	const applyApiEditorCommandState = useCallback((nextState: ApiEditorCommandState) => {
+		apiEditorCommandStateRef.current = nextState;
+		setZoomRegions(nextState.zoomRegions);
+		nextZoomIdRef.current = deriveNextId(
+			"zoom",
+			nextState.zoomRegions.map((region) => region.id),
+		);
+		setSelectedZoomId((current) =>
+			current && nextState.zoomRegions.some((region) => region.id === current)
+				? current
+				: null,
+		);
+		setConnectZooms(nextState.zoomSettings.connectZooms);
+		setZoomSmoothness(nextState.zoomSettings.zoomSmoothness);
+		setZoomMotionBlur(nextState.zoomSettings.zoomMotionBlur);
+		setZoomTemporalMotionBlur(nextState.zoomSettings.zoomTemporalMotionBlur);
+		setZoomInDurationMs(nextState.zoomSettings.zoomInDurationMs);
+		setZoomInOverlapMs(nextState.zoomSettings.zoomInOverlapMs);
+		setZoomOutDurationMs(nextState.zoomSettings.zoomOutDurationMs);
+		setConnectedZoomGapMs(nextState.zoomSettings.connectedZoomGapMs);
+		setConnectedZoomDurationMs(nextState.zoomSettings.connectedZoomDurationMs);
+		setZoomInEasing(nextState.zoomSettings.zoomInEasing);
+		setZoomOutEasing(nextState.zoomSettings.zoomOutEasing);
+		setConnectedZoomEasing(nextState.zoomSettings.connectedZoomEasing);
+		setZoomClassicMode(nextState.zoomSettings.zoomClassicMode);
+		setAutoCaptions(nextState.autoCaptions);
+		setAutoCaptionSettings(nextState.autoCaptionSettings);
+	}, []);
+
+	useEffect(() => {
+		if (
+			typeof window.electronAPI.onApiEditorCommand !== "function" ||
+			typeof window.electronAPI.completeApiEditorCommand !== "function"
+		) {
+			return;
+		}
+
+		return window.electronAPI.onApiEditorCommand((command) => {
+			void (async () => {
+				let result: { success: boolean; error?: string; [key: string]: unknown };
+				try {
+					if (command.type === "suggest-zooms") {
+						if (!timelineRef.current) {
+							result = { success: false, error: "Timeline editor is not available" };
+						} else {
+							timelineRef.current.suggestZooms();
+							result = { success: true };
+						}
+						await window.electronAPI.completeApiEditorCommand(
+							command.commandId,
+							result,
+						);
+						return;
+					}
+
+					const currentState = apiEditorCommandStateRef.current;
+					const applied = applyApiEditorCommand(
+						command as ApiEditorCommand,
+						currentState,
+					);
+					if (applied.result.success && applied.state !== currentState) {
+						applyApiEditorCommandState(applied.state);
+					}
+					result = applied.result;
+				} catch (error) {
+					result = {
+						success: false,
+						error: error instanceof Error ? error.message : String(error),
+					};
+				}
+
+				await window.electronAPI.completeApiEditorCommand(command.commandId, result);
+			})();
+		});
+	}, [applyApiEditorCommandState]);
 
 	useEffect(() => {
 		void window.electronAPI?.getPlatform?.()?.then((platform) => {
@@ -5103,6 +5223,7 @@ export default function VideoEditor() {
 			format: "mp4",
 			quality: "good",
 			encodingMode: smokeExportConfig.encodingMode ?? "balanced",
+			includeCaptionSidecar: smokeExportConfig.includeCaptionSidecar,
 		});
 	}, [
 		cursorTelemetrySourcePath,
@@ -5113,6 +5234,7 @@ export default function VideoEditor() {
 		duration,
 		smokeExportConfig.enabled,
 		smokeExportConfig.encodingMode,
+		smokeExportConfig.includeCaptionSidecar,
 		smokeExportConfig.outputPath,
 		smokeExportConfig.projectPath,
 		videoPath,
